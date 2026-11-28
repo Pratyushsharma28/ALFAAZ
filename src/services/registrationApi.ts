@@ -6,6 +6,7 @@ import {
   BackendRazorpayOrderResult,
   BackendRegistrationResult,
   ENTRY_PASS_OPTIONS,
+  getSafeProofUploadFilename,
   normalizeIndianMobile,
   RazorpaySuccessPayload,
   RegistrationFormData,
@@ -243,11 +244,12 @@ export function submitPaymentProofWithProgress(params: {
   body.append('expectedFeeInr', String(expectedFeeInr));
   body.append('utr', params.utr.trim());
   body.append('idempotencyKey', params.idempotencyKey);
-  body.append('proof', params.proofFile);
+  body.append('proof', params.proofFile, getSafeProofUploadFilename(params.proofFile));
 
   return new Promise<BackendPaymentProofSubmissionResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url, true);
+    xhr.timeout = 60000;
     xhr.setRequestHeader('Accept', 'application/json');
 
     xhr.upload.onprogress = (event) => {
@@ -255,6 +257,16 @@ export function submitPaymentProofWithProgress(params: {
         const percent = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
         params.onProgress?.(percent);
       }
+    };
+
+    xhr.ontimeout = () => {
+      reject(
+        new RegistrationApiError(
+          'Upload timed out on your connection. Please check your internet and tap retry.',
+          'NETWORK_ERROR',
+          408
+        )
+      );
     };
 
     xhr.onerror = () => {
@@ -291,7 +303,9 @@ export function submitPaymentProofWithProgress(params: {
             ? parsedBody.message
             : typeof parsedBody?.error === 'string'
               ? parsedBody.error
-              : `Payment proof upload failed (${xhr.status}).`;
+              : xhr.status === 413
+                ? 'The selected screenshot is too large. Please upload an image under 10 MB.'
+                : `Payment proof upload failed (${xhr.status}).`;
 
         reject(new RegistrationApiError(serverMessage, 'API_ERROR', xhr.status));
         return;

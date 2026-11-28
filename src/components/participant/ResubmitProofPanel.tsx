@@ -1,17 +1,12 @@
-import { ChangeEvent, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   AlertTriangle,
-  FileText,
-  ImageIcon,
   Loader2,
   QrCode,
-  RefreshCw,
   ShieldCheck,
-  Trash2,
-  Upload,
 } from 'lucide-react';
+import { PaymentScreenshotUploader } from '../PaymentScreenshotUploader';
 import {
-  ALLOWED_PROOF_EXTENSIONS,
   validatePaymentProofFile,
   validateUtr,
 } from '../../types/registration';
@@ -43,19 +38,13 @@ export function ResubmitProofPanel({
   const [serverError, setServerError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
   if (!registration.canResubmitProof || registration.paymentStatus === 'verified') {
     return null;
   }
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null;
-    setProofFile(file);
-    setFileError(file ? validatePaymentProofFile(file) : null);
-    setServerError(null);
-    e.target.value = '';
-  };
+  const isUtrValid = validateUtr(utr) === null;
+  const isFileValid = proofFile !== null && validatePaymentProofFile(proofFile) === null;
+  const canSubmit = !submitting && isUtrValid && isFileValid;
 
   const handleSubmit = async () => {
     if (submitting) return;
@@ -203,94 +192,31 @@ export function ResubmitProofPanel({
               )}
             </div>
 
-            <div>
-              <span className="block text-xs font-semibold text-[#EAE7E0]">
-                Payment Screenshot / PDF Receipt <span className="text-[#FF1744]">*</span>
-              </span>
-              <input
-                ref={fileInputRef}
-                id={`resubmit-file-${registration.registrationId}`}
-                type="file"
-                disabled={submitting}
-                accept={`${ALLOWED_PROOF_EXTENSIONS.join(',')},image/jpeg,image/png,application/pdf`}
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-
-              {!proofFile ? (
-                <label
-                  htmlFor={`resubmit-file-${registration.registrationId}`}
-                  className="mt-1.5 flex cursor-pointer flex-col items-center justify-center border border-dashed border-[#EAE7E0]/25 bg-[#050505] px-4 py-4 text-center transition-colors hover:border-[#FF6D00]"
-                >
-                  <Upload className="h-5 w-5 text-[#FF6D00]" aria-hidden="true" />
-                  <p className="mt-1.5 text-xs font-semibold text-[#EAE7E0]">
-                    Select payment screenshot or PDF receipt (max 10 MB)
-                  </p>
-                </label>
-              ) : (
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3 border border-[#EAE7E0]/20 bg-[#050505] p-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {proofFile.type === 'application/pdf' ? (
-                      <FileText className="h-5 w-5 shrink-0 text-[#FF6D00]" aria-hidden="true" />
-                    ) : (
-                      <ImageIcon className="h-5 w-5 shrink-0 text-[#C8F36B]" aria-hidden="true" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-[#EAE7E0]">
-                        {proofFile.name}
-                      </p>
-                      <p className="font-mono-num text-[11px] text-[#C8F36B]">
-                        {(proofFile.size / 1024).toFixed(0)} KB
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 border border-[#EAE7E0]/25 px-2.5 font-mono-num text-[11px] text-[#EAE7E0] uppercase hover:border-[#FF6D00]"
-                    >
-                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                      Replace
-                    </button>
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => {
-                        setProofFile(null);
-                        setFileError(null);
-                      }}
-                      className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 border border-[#FF1744]/40 px-2.5 font-mono-num text-[11px] text-[#FF1744] uppercase hover:bg-[#FF1744] hover:text-[#EAE7E0]"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {fileError && (
-                <p role="alert" className="mt-1 text-xs text-[#FF1744]">
-                  {fileError}
-                </p>
-              )}
-            </div>
-
-            {submitting && (
-              <div className="border border-[#EAE7E0]/15 bg-[#050505] p-2.5">
-                <div className="flex justify-between font-mono-num text-[11px] text-[#EAE7E0]/80">
-                  <span>Uploading updated proof...</span>
-                  <span className="text-[#C8F36B]">{uploadProgress}%</span>
-                </div>
-                <div className="mt-1.5 h-1.5 w-full bg-[#EAE7E0]/10">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#FF1744] to-[#C8F36B] transition-all"
-                    style={{ width: `${Math.max(uploadProgress, 10)}%` }}
-                  />
-                </div>
-              </div>
-            )}
+            <PaymentScreenshotUploader
+              file={proofFile}
+              error={fileError}
+              disabled={submitting}
+              isUploading={submitting}
+              uploadProgress={uploadProgress}
+              uploadLabel="Uploading updated screenshot..."
+              accent="crimson"
+              onSelectFile={(selectedFile) => {
+                setProofFile(selectedFile);
+                setFileError(null);
+                setServerError(null);
+                setUploadProgress(0);
+              }}
+              onValidationError={(msg) => {
+                setProofFile(null);
+                setFileError(msg);
+                setUploadProgress(0);
+              }}
+              onRemoveFile={() => {
+                setProofFile(null);
+                setFileError(null);
+                setUploadProgress(0);
+              }}
+            />
 
             {serverError && (
               <p role="alert" className="border border-[#FF1744]/50 bg-[#15060A] px-3 py-2 text-xs text-[#FF1744]">
@@ -300,19 +226,19 @@ export function ResubmitProofPanel({
 
             <button
               type="button"
-              disabled={submitting}
+              disabled={!canSubmit}
               onClick={handleSubmit}
-              className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 border border-[#FF1744] bg-[#FF1744] px-5 py-2 font-display text-base font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54] disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 border border-[#FF1744] bg-[#FF1744] px-5 py-2.5 font-display text-base font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54] disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
             >
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  <span>Uploading Proof...</span>
+                  <span>Uploading Proof ({uploadProgress}%)...</span>
                 </>
               ) : (
                 <>
                   <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                  <span>Submit New Payment Proof</span>
+                  <span>{serverError ? 'Retry Submit Payment' : 'Continue & Submit Payment'}</span>
                 </>
               )}
             </button>

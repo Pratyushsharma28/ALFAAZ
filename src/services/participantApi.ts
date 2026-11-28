@@ -217,11 +217,13 @@ export async function resubmitRejectedProofWithProgress(params: {
   const body = new FormData();
   body.append('registrationId', params.registrationId);
   body.append('utr', params.utr.trim());
-  body.append('proof', params.proofFile);
+  const safeName = params.proofFile.name?.trim() || 'payment-screenshot.jpg';
+  body.append('proof', params.proofFile, safeName);
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url, true);
+    xhr.timeout = 60000;
     xhr.setRequestHeader('Accept', 'application/json');
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
@@ -229,6 +231,16 @@ export async function resubmitRejectedProofWithProgress(params: {
       if (event.lengthComputable && event.total > 0) {
         params.onProgress?.(Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100))));
       }
+    };
+
+    xhr.ontimeout = () => {
+      reject(
+        new ParticipantApiError(
+          'Upload timed out on your connection. Please check your internet and try again.',
+          408,
+          'UPLOAD_TIMEOUT'
+        )
+      );
     };
 
     xhr.onerror = () => {
@@ -253,7 +265,9 @@ export async function resubmitRejectedProofWithProgress(params: {
         const msg =
           typeof parsed?.message === 'string'
             ? parsed.message
-            : `Failed to resubmit payment proof (${xhr.status}).`;
+            : xhr.status === 413
+              ? 'The selected screenshot is too large. Please upload an image under 10 MB.'
+              : `Failed to resubmit payment proof (${xhr.status}).`;
         reject(
           new ParticipantApiError(
             msg,

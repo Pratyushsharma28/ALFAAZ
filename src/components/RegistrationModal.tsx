@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   AlertTriangle,
@@ -9,21 +9,17 @@ import {
   Clock,
   CreditCard,
   Edit3,
-  FileText,
-  ImageIcon,
   Loader2,
   Lock,
   QrCode,
   RefreshCw,
   ShieldCheck,
-  Trash2,
-  Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { EDITORIAL_EASE } from './MotionPrimitives';
+import { PaymentScreenshotUploader } from './PaymentScreenshotUploader';
 import {
-  ALLOWED_PROOF_EXTENSIONS,
   BackendPaymentProofSubmissionResult,
   BackendPaymentVerificationResult,
   BackendRazorpayOrderResult,
@@ -137,6 +133,7 @@ export function RegistrationModal({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const prevPaymentStatusRef = useRef<PaymentFlowStatus>('idle');
 
   const selectedPass = ENTRY_PASS_OPTIONS[formData.entryType];
   const backendReady = isBackendConfigured();
@@ -187,6 +184,8 @@ export function RegistrationModal({
         if (paymentStatus !== 'submitted_pending' && paymentStatus !== 'pending') {
           setStep(1);
           setErrors({});
+          setUtrError(null);
+          setProofFileError(null);
           setPaymentStatus('idle');
           setPaymentMessage('');
         }
@@ -237,9 +236,15 @@ export function RegistrationModal({
     };
   }, [isOpen, handleSafeClose]);
 
-  // Scroll modal body to top smoothly on step change
+  // Scroll modal body to top on step/view changes, but keep position when recovering from an upload error
   useEffect(() => {
-    if (scrollContainerRef.current) {
+    const prevStatus = prevPaymentStatusRef.current;
+    prevPaymentStatusRef.current = paymentStatus;
+    const recoveringFromSubmitError =
+      paymentStatus === 'upi_payment' &&
+      (prevStatus === 'preparing_registration' || prevStatus === 'uploading_proof');
+
+    if (!recoveringFromSubmitError && scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [step, paymentStatus]);
@@ -780,7 +785,7 @@ export function RegistrationModal({
             {/* Scrollable Body */}
             <div
               ref={scrollContainerRef}
-              className="flex-1 overflow-y-auto px-5 py-6 sm:px-7 sm:py-7"
+              className="flex-1 overflow-y-auto overscroll-contain px-5 py-6 sm:px-7 sm:py-7"
             >
               {showPaymentOverlayView ? (
                 <PaymentStatusPanel
@@ -799,7 +804,7 @@ export function RegistrationModal({
                   uploadProgress={uploadProgress}
                   onUtrChange={(val) => {
                     setUtr(val);
-                    if (utrError) setUtrError(null);
+                    if (utrError) setUtrError(validateUtr(val));
                     if (paymentMessage) setPaymentMessage('');
                   }}
                   onUtrBlur={() => {
@@ -808,16 +813,15 @@ export function RegistrationModal({
                     }
                   }}
                   onProofFileSelect={(file) => {
-                    if (!file) return;
-                    const err = validatePaymentProofFile(file);
-                    if (err) {
-                      setProofFileError(err);
-                      return;
-                    }
                     setProofFile(file);
                     setProofFileError(null);
                     setUploadProgress(0);
                     if (paymentMessage) setPaymentMessage('');
+                  }}
+                  onProofFileError={(errMsg) => {
+                    setProofFile(null);
+                    setProofFileError(errMsg);
+                    setUploadProgress(0);
                   }}
                   onProofFileRemove={() => {
                     setProofFile(null);
@@ -1563,7 +1567,8 @@ interface PaymentStatusPanelProps {
   uploadProgress: number;
   onUtrChange: (value: string) => void;
   onUtrBlur: () => void;
-  onProofFileSelect: (file: File | null) => void;
+  onProofFileSelect: (file: File) => void;
+  onProofFileError: (message: string) => void;
   onProofFileRemove: () => void;
   onSubmitUpiProof: () => void;
   onRetry: () => void;
@@ -1577,15 +1582,9 @@ const PAYMENT_INSTRUCTIONS = [
   'Pay the exact amount displayed for your selected registration.',
   'Verify the payment details in your UPI app before paying.',
   'Enter your UPI Transaction ID / UTR.',
-  'Upload your payment screenshot.',
-  'Submit your registration for payment verification.',
+  'Choose your payment screenshot (JPG, JPEG, PNG, or WEBP).',
+  'Tap Continue & Submit Payment for verification.',
 ] as const;
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function PaymentStatusPanel({
   status,
@@ -1604,6 +1603,7 @@ function PaymentStatusPanel({
   onUtrChange,
   onUtrBlur,
   onProofFileSelect,
+  onProofFileError,
   onProofFileRemove,
   onSubmitUpiProof,
   onRetry,
@@ -1612,29 +1612,6 @@ function PaymentStatusPanel({
   onClose,
 }: PaymentStatusPanelProps) {
   const pass = ENTRY_PASS_OPTIONS[formData.entryType];
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-
-  // Create and safely revoke object URL for image screenshot previews
-  const previewUrl = useMemo(() => {
-    if (!proofFile) return null;
-    if (!proofFile.type.startsWith('image/')) return null;
-    return URL.createObjectURL(proofFile);
-  }, [proofFile]);
-
-  useEffect(() => {
-    return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
-      }
-    };
-  }, [previewUrl]);
-
-  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const selected = event.target.files?.[0] ?? null;
-    onProofFileSelect(selected);
-    event.target.value = '';
-  };
 
   if (
     status === 'upi_payment' ||
@@ -1642,7 +1619,9 @@ function PaymentStatusPanel({
     status === 'uploading_proof'
   ) {
     const isSubmitting = status === 'preparing_registration' || status === 'uploading_proof';
-    const isPdf = proofFile?.type === 'application/pdf' || proofFile?.name.toLowerCase().endsWith('.pdf');
+    const isUtrValid = validateUtr(utr) === null;
+    const isFileValid = proofFile !== null && validatePaymentProofFile(proofFile) === null;
+    const canSubmit = !isSubmitting && isUtrValid && isFileValid;
 
     return (
       <motion.div
@@ -1756,15 +1735,14 @@ function PaymentStatusPanel({
           </div>
         </div>
 
-        {/* Payment Proof Form (UTR + Screenshot/PDF Upload) */}
-        <div className="border border-[#EAE7E0]/18 bg-[#08080A] p-5">
+        {/* Payment Proof Form (UTR + Screenshot Upload) */}
+        <div className="border border-[#EAE7E0]/18 bg-[#08080A] p-4 sm:p-5">
           <div className="border-b border-[#EAE7E0]/12 pb-3">
             <p className="font-mono-num text-xs font-bold tracking-widest text-[#FF1744] uppercase">
               Payment Proof Submission
             </p>
             <p className="mt-1 text-xs text-[#EAE7E0]/70">
-              Both your UPI Transaction ID / UTR and payment screenshot (or PDF receipt) are
-              required for verification.
+              Both your UPI Transaction ID / UTR and payment screenshot are required for verification.
             </p>
           </div>
 
@@ -1802,143 +1780,23 @@ function PaymentStatusPanel({
               )}
             </div>
 
-            {/* Payment Screenshot Upload */}
-            <div>
-              <span className="block text-sm font-semibold text-[#EAE7E0]">
-                Payment Screenshot / Receipt <span className="text-[#FF1744]">*</span>
-              </span>
-              <p className="mt-1 text-xs text-[#EAE7E0]/60">
-                Accepted formats: JPG, JPEG, PNG, or PDF (max 10 MB).
-              </p>
-
-              <input
-                ref={fileInputRef}
-                id="reg-payment-proof-file"
-                type="file"
-                disabled={isSubmitting}
-                accept={`${ALLOWED_PROOF_EXTENSIONS.join(',')},image/jpeg,image/png,application/pdf`}
-                onChange={handleFileInputChange}
-                className="sr-only"
-              />
-
-              {!proofFile ? (
-                <label
-                  htmlFor="reg-payment-proof-file"
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (!isSubmitting) setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    if (isSubmitting) return;
-                    const dropped = e.dataTransfer.files?.[0] ?? null;
-                    onProofFileSelect(dropped);
-                  }}
-                  className={`mt-2 flex cursor-pointer flex-col items-center justify-center border border-dashed px-4 py-6 text-center transition-colors ${
-                    isDragging
-                      ? 'border-[#FF6D00] bg-[#160A06]'
-                      : proofFileError
-                        ? 'border-[#FF1744] bg-[#12060A]'
-                        : 'border-[#EAE7E0]/25 bg-[#050505] hover:border-[#FF6D00]/75'
-                  }`}
-                >
-                  <Upload className="h-6 w-6 text-[#FF6D00]" aria-hidden="true" />
-                  <p className="mt-2 text-sm font-semibold text-[#EAE7E0]">
-                    Click to upload payment screenshot or drag &amp; drop
-                  </p>
-                  <p className="mt-1 font-mono-num text-[11px] text-[#EAE7E0]/55 uppercase">
-                    JPG · JPEG · PNG · PDF · Up to 10 MB
-                  </p>
-                </label>
-              ) : (
-                <div className="mt-2 border border-[#EAE7E0]/20 bg-[#050505] p-3.5">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex min-w-0 items-center gap-3">
-                      {previewUrl ? (
-                        <img
-                          src={previewUrl}
-                          alt={`Payment proof preview: ${proofFile.name}`}
-                          className="h-16 w-16 shrink-0 border border-[#EAE7E0]/20 bg-[#0B0B0E] object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-16 w-16 shrink-0 flex-col items-center justify-center border border-[#FF6D00]/45 bg-[#120806] text-[#FF6D00]">
-                          {isPdf ? (
-                            <FileText className="h-6 w-6" aria-hidden="true" />
-                          ) : (
-                            <ImageIcon className="h-6 w-6" aria-hidden="true" />
-                          )}
-                          <span className="mt-1 font-mono-num text-[9px] font-bold uppercase">
-                            {isPdf ? 'PDF' : 'FILE'}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[#EAE7E0]">
-                          {proofFile.name}
-                        </p>
-                        <p className="mt-0.5 font-mono-num text-xs text-[#C8F36B]">
-                          {formatFileSize(proofFile.size)} · Ready to upload
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[#EAE7E0]/25 bg-[#0A0A0D] px-3 py-1.5 font-mono-num text-[11px] font-semibold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:border-[#FF6D00] hover:text-[#FF6D00] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Replace</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={onProofFileRemove}
-                        aria-label="Remove uploaded payment proof"
-                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[#FF1744]/40 bg-[#12060A] px-3 py-1.5 font-mono-num text-[11px] font-semibold tracking-wider text-[#FF1744] uppercase transition-colors hover:bg-[#FF1744] hover:text-[#EAE7E0] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Remove</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Real Upload Progress Indicator */}
-                  {isSubmitting && (
-                    <div className="mt-3 border-t border-[#EAE7E0]/12 pt-3">
-                      <div className="flex items-center justify-between font-mono-num text-[11px] text-[#EAE7E0]/80">
-                        <span>
-                          {status === 'preparing_registration'
-                            ? 'Creating registration record...'
-                            : `Uploading payment proof... ${uploadProgress}%`}
-                        </span>
-                        <span className="text-[#C8F36B]">{uploadProgress}%</span>
-                      </div>
-                      <div className="mt-1.5 h-1.5 w-full overflow-hidden bg-[#EAE7E0]/12">
-                        <div
-                          className="h-full bg-gradient-to-r from-[#FF1744] via-[#FF6D00] to-[#C8F36B] transition-all duration-200"
-                          style={{
-                            width: `${status === 'preparing_registration' ? 15 : Math.max(uploadProgress, 8)}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {proofFileError && (
-                <p role="alert" className="mt-1.5 text-xs font-medium text-[#FF1744]">
-                  {proofFileError}
-                </p>
-              )}
-            </div>
+            {/* Mobile-First Payment Screenshot Upload */}
+            <PaymentScreenshotUploader
+              file={proofFile}
+              error={proofFileError}
+              disabled={isSubmitting}
+              isUploading={isSubmitting}
+              uploadProgress={status === 'preparing_registration' ? 15 : uploadProgress}
+              uploadLabel={
+                status === 'preparing_registration'
+                  ? 'Creating registration record...'
+                  : 'Uploading payment screenshot...'
+              }
+              accent="crimson"
+              onSelectFile={onProofFileSelect}
+              onValidationError={onProofFileError}
+              onRemoveFile={onProofFileRemove}
+            />
           </div>
 
           {/* Backend / Submission Error Banner (never claims success on failure) */}
@@ -1966,23 +1824,40 @@ function PaymentStatusPanel({
           )}
         </div>
 
+        {!canSubmit && !isSubmitting && (
+          <p className="font-mono-num text-[11px] text-[#EAE7E0]/65">
+            {!isUtrValid && !isFileValid
+              ? 'Enter your UPI Transaction ID / UTR and choose a payment screenshot to continue.'
+              : !isUtrValid
+                ? 'Enter a valid 6–36 character UPI Transaction ID / UTR to continue.'
+                : 'Choose a valid payment screenshot (JPG, JPEG, PNG, or WEBP) to continue.'}
+          </p>
+        )}
+
         {/* Action Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EAE7E0]/15 pt-4">
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={onBackToReview}
-            className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 border border-[#EAE7E0]/25 bg-[#050505] px-5 py-2.5 font-display text-base font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:border-[#EAE7E0]/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Back to Review</span>
-          </button>
+        <div className="flex flex-col-reverse gap-3 border-t border-[#EAE7E0]/15 pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          {!cachedRegistration ? (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={onBackToReview}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 border border-[#EAE7E0]/25 bg-[#050505] px-5 py-2.5 font-display text-base font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:border-[#EAE7E0]/60 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Back to Review</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#EAE7E0]/65">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#C8F36B]" aria-hidden="true" />
+              Registration saved — tap Retry anytime without restarting
+            </span>
+          )}
 
           <button
             type="button"
-            disabled={isSubmitting}
+            disabled={!canSubmit}
             onClick={onSubmitUpiProof}
-            className="neon-cta-breathe inline-flex min-h-[44px] cursor-pointer items-center gap-2.5 border border-[#FF1744] bg-[#FF1744] px-6 py-2.5 font-display text-lg font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-all duration-200 hover:bg-[#ff2b54] hover:shadow-[0_0_30px_rgba(255,23,68,0.75)] disabled:cursor-not-allowed disabled:opacity-60"
+            className="neon-cta-breathe inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2.5 border border-[#FF1744] bg-[#FF1744] px-6 py-2.5 font-display text-lg font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-all duration-200 hover:bg-[#ff2b54] hover:shadow-[0_0_30px_rgba(255,23,68,0.75)] disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
           >
             {isSubmitting ? (
               <>
@@ -1996,7 +1871,9 @@ function PaymentStatusPanel({
             ) : (
               <>
                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                <span>Submit Registration &amp; Proof</span>
+                <span>
+                  {message ? 'Retry Submit Payment' : 'Continue & Submit Payment'}
+                </span>
               </>
             )}
           </button>

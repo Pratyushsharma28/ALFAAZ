@@ -361,11 +361,21 @@ export const MAX_PROOF_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const ALLOWED_PROOF_MIME_TYPES = [
   'image/jpeg',
+  'image/jpg',
   'image/png',
-  'application/pdf',
+  'image/webp',
 ] as const;
 
-export const ALLOWED_PROOF_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.pdf'] as const;
+export const ALLOWED_PROOF_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] as const;
+
+export const SUPPORTED_SCREENSHOT_FORMATS_LABEL = 'JPG, JPEG, PNG, WEBP';
+
+const MIME_TO_EXTENSION: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
 
 export function validateUtr(raw: string): string | null {
   const trimmed = raw.trim();
@@ -378,27 +388,79 @@ export function validateUtr(raw: string): string | null {
   return null;
 }
 
-export function validatePaymentProofFile(file: File | null): string | null {
-  if (!file) {
-    return 'Payment screenshot or PDF receipt is required.';
+export function getSafeProofUploadFilename(file: File): string {
+  const rawName = (file.name || '').trim();
+  const lowerName = rawName.toLowerCase();
+  const hasSupportedExt = ALLOWED_PROOF_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  if (rawName && hasSupportedExt) {
+    return rawName;
   }
 
-  const lowerName = file.name.toLowerCase();
-  const hasAllowedExtension = ALLOWED_PROOF_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
-  const hasAllowedMime =
-    file.type === '' ||
-    ALLOWED_PROOF_MIME_TYPES.includes(file.type as (typeof ALLOWED_PROOF_MIME_TYPES)[number]);
+  const normalizedMime = (file.type || '').trim().toLowerCase();
+  const inferredExt = MIME_TO_EXTENSION[normalizedMime] ?? '.jpg';
+  const baseName = rawName ? rawName.replace(/\.[^.]+$/, '') : 'payment-screenshot';
+  return `${baseName || 'payment-screenshot'}${inferredExt}`;
+}
 
-  if (!hasAllowedExtension || !hasAllowedMime) {
-    return 'Only JPG, JPEG, PNG, or PDF files are allowed.';
+export function isPreviewableImageFile(file: File | null): boolean {
+  if (!file) return false;
+  const mime = (file.type || '').trim().toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  const lowerName = (file.name || '').trim().toLowerCase();
+  return ALLOWED_PROOF_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+}
+
+export function formatProofFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function validatePaymentProofFile(file: File | null): string | null {
+  if (!file) {
+    return 'Please choose your payment screenshot to continue.';
+  }
+
+  const lowerName = (file.name || '').trim().toLowerCase();
+  const normalizedMime = (file.type || '').trim().toLowerCase();
+
+  if (
+    normalizedMime === 'image/heic' ||
+    normalizedMime === 'image/heif' ||
+    lowerName.endsWith('.heic') ||
+    lowerName.endsWith('.heif')
+  ) {
+    return 'HEIC/HEIF photos are not supported. Please upload a JPG, JPEG, PNG, or WEBP screenshot.';
+  }
+
+  const dotIndex = lowerName.lastIndexOf('.');
+  const hasAnyExtension = dotIndex > 0 && dotIndex < lowerName.length - 1;
+  const hasAllowedExtension = ALLOWED_PROOF_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  const isAllowedMime = ALLOWED_PROOF_MIME_TYPES.includes(
+    normalizedMime as (typeof ALLOWED_PROOF_MIME_TYPES)[number]
+  );
+
+  // Mobile gallery pickers (Android/iOS) occasionally omit either file extension or MIME type.
+  // Accept if MIME is an allowed image type (with no conflicting disallowed extension),
+  // OR if MIME is missing/generic and filename has an allowed image extension.
+  const isMissingOrGenericMime =
+    normalizedMime === '' || normalizedMime === 'application/octet-stream';
+
+  const typeAccepted =
+    (isAllowedMime && (!hasAnyExtension || hasAllowedExtension)) ||
+    (isMissingOrGenericMime && hasAllowedExtension);
+
+  if (!typeAccepted) {
+    return 'Unsupported file format. Please select a JPG, JPEG, PNG, or WEBP screenshot.';
   }
 
   if (file.size <= 0) {
-    return 'Selected file appears to be empty.';
+    return 'Selected screenshot file appears to be empty. Please choose another image.';
   }
 
   if (file.size > MAX_PROOF_FILE_SIZE_BYTES) {
-    return 'File size must be 10 MB or smaller.';
+    return `Screenshot is too large (${formatProofFileSize(file.size)}). Maximum allowed size is 10 MB.`;
   }
 
   return null;

@@ -334,23 +334,32 @@ export function detectProofFileType(
   buffer: Buffer,
   originalFilename: string,
   claimedMime: string
-): { ext: 'jpg' | 'png' | 'pdf'; mimeType: 'image/jpeg' | 'image/png' | 'application/pdf' } {
+): {
+  ext: 'jpg' | 'png' | 'webp' | 'pdf';
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
+} {
   if (buffer.length === 0) {
     throw new ApiHttpError(400, 'Uploaded payment proof file is empty.', 'EMPTY_FILE');
   }
 
-  const lowerName = originalFilename.toLowerCase();
+  const lowerName = (originalFilename || '').trim().toLowerCase();
+  const dotIndex = lowerName.lastIndexOf('.');
+  const hasAnyExt = dotIndex > 0 && dotIndex < lowerName.length - 1;
   const hasJpgExt = lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg');
   const hasPngExt = lowerName.endsWith('.png');
+  const hasWebpExt = lowerName.endsWith('.webp');
   const hasPdfExt = lowerName.endsWith('.pdf');
+  const hasAllowedExt = hasJpgExt || hasPngExt || hasWebpExt || hasPdfExt;
 
-  if (!hasJpgExt && !hasPngExt && !hasPdfExt) {
+  if (hasAnyExt && !hasAllowedExt) {
     throw new ApiHttpError(
       400,
-      'Only JPG, JPEG, PNG, or PDF payment proof files are allowed.',
+      'Only JPG, JPEG, PNG, or WEBP payment screenshots (or PDF receipts) are allowed.',
       'INVALID_FILE_TYPE'
     );
   }
+
+  const normalizedClaimedMime = (claimedMime || '').trim().toLowerCase();
 
   const isJpegMagic =
     buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
@@ -364,6 +373,10 @@ export function detectProofFileType(
     buffer[5] === 0x0a &&
     buffer[6] === 0x1a &&
     buffer[7] === 0x0a;
+  const isWebpMagic =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
   const isPdfMagic =
     buffer.length >= 5 &&
     buffer[0] === 0x25 &&
@@ -372,30 +385,61 @@ export function detectProofFileType(
     buffer[3] === 0x46 &&
     buffer[4] === 0x2d;
 
-  if (isJpegMagic && hasJpgExt && (!claimedMime || claimedMime === 'image/jpeg' || claimedMime === 'image/jpg')) {
+  if (
+    isJpegMagic &&
+    (!hasAnyExt || hasJpgExt || hasPngExt || hasWebpExt) &&
+    (!normalizedClaimedMime ||
+      normalizedClaimedMime === 'image/jpeg' ||
+      normalizedClaimedMime === 'image/jpg' ||
+      normalizedClaimedMime === 'application/octet-stream')
+  ) {
     return { ext: 'jpg', mimeType: 'image/jpeg' };
   }
-  if (isPngMagic && hasPngExt && (!claimedMime || claimedMime === 'image/png')) {
+  if (
+    isPngMagic &&
+    (!hasAnyExt || hasPngExt || hasJpgExt || hasWebpExt) &&
+    (!normalizedClaimedMime ||
+      normalizedClaimedMime === 'image/png' ||
+      normalizedClaimedMime === 'application/octet-stream')
+  ) {
     return { ext: 'png', mimeType: 'image/png' };
   }
-  if (isPdfMagic && hasPdfExt && (!claimedMime || claimedMime === 'application/pdf')) {
+  if (
+    isWebpMagic &&
+    (!hasAnyExt || hasWebpExt || hasJpgExt || hasPngExt) &&
+    (!normalizedClaimedMime ||
+      normalizedClaimedMime === 'image/webp' ||
+      normalizedClaimedMime === 'application/octet-stream')
+  ) {
+    return { ext: 'webp', mimeType: 'image/webp' };
+  }
+  if (
+    isPdfMagic &&
+    (!hasAnyExt || hasPdfExt) &&
+    (!normalizedClaimedMime ||
+      normalizedClaimedMime === 'application/pdf' ||
+      normalizedClaimedMime === 'application/octet-stream')
+  ) {
     return { ext: 'pdf', mimeType: 'application/pdf' };
   }
 
-  // Fallback check if browser sent generic application/octet-stream or slightly mismatched image extension vs magic bytes
-  if (isJpegMagic && (hasJpgExt || hasPngExt)) {
+  // Fallback check if browser reported an alternate image/* MIME or mismatched extension
+  if (isJpegMagic && (!hasAnyExt || hasJpgExt || hasPngExt || hasWebpExt)) {
     return { ext: 'jpg', mimeType: 'image/jpeg' };
   }
-  if (isPngMagic && (hasPngExt || hasJpgExt)) {
+  if (isPngMagic && (!hasAnyExt || hasPngExt || hasJpgExt || hasWebpExt)) {
     return { ext: 'png', mimeType: 'image/png' };
   }
-  if (isPdfMagic && hasPdfExt) {
+  if (isWebpMagic && (!hasAnyExt || hasWebpExt || hasJpgExt || hasPngExt)) {
+    return { ext: 'webp', mimeType: 'image/webp' };
+  }
+  if (isPdfMagic && (!hasAnyExt || hasPdfExt)) {
     return { ext: 'pdf', mimeType: 'application/pdf' };
   }
 
   throw new ApiHttpError(
     400,
-    'The uploaded file content does not match a valid JPG, PNG, or PDF file.',
+    'The uploaded file content does not match a valid JPG, JPEG, PNG, or WEBP screenshot.',
     'INVALID_FILE_CONTENT'
   );
 }

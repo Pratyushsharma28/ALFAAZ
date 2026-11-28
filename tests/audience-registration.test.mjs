@@ -1374,3 +1374,179 @@ test('9. Admin scoped check-in selector strictly separates PARTICIPANT and AUDIE
   }
 });
 
+test('10. Mobile screenshot validation & upload supports JPG/PNG/WEBP/extensionless gallery files, rejects invalid/oversized, and retries cleanly for Participant & Audience', async () => {
+  // A. Test frontend validation helper (JPG, JPEG, PNG, WEBP, extensionless Android gallery, empty MIME, invalid, >10MB)
+  const regTypesOut = mkdtempSync(path.join(WORKSPACE_ROOT, '.tmp-regtypes-'));
+  try {
+    execFileSync(
+      path.join(WORKSPACE_ROOT, 'node_modules/.bin/esbuild'),
+      [
+        path.join(WORKSPACE_ROOT, 'src/types/registration.ts'),
+        '--bundle',
+        '--format=esm',
+        '--platform=node',
+        '--out-extension:.js=.mjs',
+        `--outdir=${regTypesOut}`,
+      ],
+      { cwd: WORKSPACE_ROOT, stdio: 'pipe' }
+    );
+    const regTypes = await import(pathToFileURL(path.join(regTypesOut, 'registration.mjs')).href);
+
+    const makeFile = (bytes, name, type) => new File([bytes], name, { type });
+
+    assert.equal(regTypes.validatePaymentProofFile(null), 'Please choose your payment screenshot to continue.');
+    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.jpg', 'image/jpeg')), null);
+    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.jpeg', 'image/jpg')), null);
+    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.png', 'image/png')), null);
+    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.webp', 'image/webp')), null);
+    // Android gallery file with no extension
+    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), '100004821', 'image/png')), null);
+    assert.equal(
+      regTypes.getSafeProofUploadFilename(makeFile(new Uint8Array([1, 2, 3]), '100004821', 'image/webp')),
+      '100004821.webp'
+    );
+    // Android picker with empty MIME type
+    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'Screenshot.PNG', '')), null);
+    assert.equal(regTypes.isPreviewableImageFile(makeFile(new Uint8Array([1, 2, 3]), 'Screenshot.webp', '')), true);
+
+    // Invalid formats rejected cleanly
+    assert.match(
+      regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'notes.txt', 'text/plain')),
+      /Unsupported file format/i
+    );
+    assert.match(
+      regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'IMG_001.heic', 'image/heic')),
+      /HEIC\/HEIF photos are not supported/i
+    );
+    assert.match(
+      regTypes.validatePaymentProofFile(makeFile(new Uint8Array([]), 'empty.png', 'image/png')),
+      /empty/i
+    );
+
+    // Oversized > 10 MB rejected cleanly
+    const oversized = {
+      name: 'huge.png',
+      type: 'image/png',
+      size: 10 * 1024 * 1024 + 1,
+    };
+    assert.match(regTypes.validatePaymentProofFile(oversized), /Maximum allowed size is 10 MB/i);
+  } finally {
+    rmSync(regTypesOut, { recursive: true, force: true });
+  }
+
+  // B. End-to-end HTTP upload tests with WEBP, extensionless mobile gallery image, invalid, oversized, and retry
+  const SAMPLE_WEBP_BUFFER = Buffer.concat([
+    Buffer.from('RIFF', 'ascii'),
+    Buffer.from([0x1a, 0x00, 0x00, 0x00]),
+    Buffer.from('WEBP', 'ascii'),
+    Buffer.from('VP8 ', 'ascii'),
+    Buffer.from([0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+  ]);
+
+  // 1) Audience registration -> invalid file rejected -> oversized rejected -> retry with WEBP succeeds without duplicating registration
+  const audRegRes = await callApiOverHttp(handlers.registrations, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      registrationType: 'AUDIENCE',
+      fullName: 'Rohan Kulkarni',
+      email: 'rohan.mobile@example.com',
+      mobileNumber: '9876501234',
+      collegeName: 'BMSCE',
+      city: 'Bengaluru',
+      acknowledgedWatchOnly: true,
+      expectedFeeInr: 59,
+      idempotencyKey: 'aud-mobile-retry-key',
+    }),
+  });
+  assert.equal(audRegRes.status, 201);
+  const mobileAudId = audRegRes.json.registrationId;
+
+  const badTypeForm = new FormData();
+  badTypeForm.set('registrationId', mobileAudId);
+  badTypeForm.set('registrationType', 'AUDIENCE');
+  badTypeForm.set('expectedFeeInr', '59');
+  badTypeForm.set('utr', 'MOBUTR112233');
+  badTypeForm.set('paymentProof', new Blob(['not an image'], { type: 'text/plain' }), 'receipt.txt');
+  const badTypeRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: badTypeForm });
+  assert.equal(badTypeRes.status, 400);
+  assert.equal(badTypeRes.json.error, 'INVALID_FILE_TYPE');
+
+  const spoofedPngForm = new FormData();
+  spoofedPngForm.set('registrationId', mobileAudId);
+  spoofedPngForm.set('registrationType', 'AUDIENCE');
+  spoofedPngForm.set('expectedFeeInr', '59');
+  spoofedPngForm.set('utr', 'MOBUTR112233');
+  spoofedPngForm.set('paymentProof', new Blob(['fake png text'], { type: 'image/png' }), 'fake.png');
+  const spoofedRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: spoofedPngForm });
+  assert.equal(spoofedRes.status, 400);
+  assert.equal(spoofedRes.json.error, 'INVALID_FILE_CONTENT');
+
+  const oversizedForm = new FormData();
+  oversizedForm.set('registrationId', mobileAudId);
+  oversizedForm.set('registrationType', 'AUDIENCE');
+  oversizedForm.set('expectedFeeInr', '59');
+  oversizedForm.set('utr', 'MOBUTR112233');
+  oversizedForm.set(
+    'paymentProof',
+    new Blob([Buffer.alloc(10 * 1024 * 1024 + 512, 0x41)], { type: 'image/png' }),
+    'oversized.png'
+  );
+  const oversizedRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: oversizedForm });
+  assert.equal(oversizedRes.status, 413);
+  assert.equal(oversizedRes.json.error, 'FILE_TOO_LARGE');
+
+  // Retry on the same Audience registration using a WEBP screenshot succeeds cleanly
+  const audRetryForm = new FormData();
+  audRetryForm.set('registrationId', mobileAudId);
+  audRetryForm.set('registrationType', 'AUDIENCE');
+  audRetryForm.set('expectedFeeInr', '59');
+  audRetryForm.set('utr', 'MOBUTR112233');
+  audRetryForm.set('idempotencyKey', 'aud-mobile-retry-key_proof');
+  audRetryForm.set('paymentProof', new Blob([SAMPLE_WEBP_BUFFER], { type: 'image/webp' }), 'gpay-shot.webp');
+  const audRetryRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: audRetryForm });
+  assert.equal(audRetryRes.status, 201);
+  assert.equal(audRetryRes.json.registrationId, mobileAudId);
+  assert.equal(audRetryRes.json.registrationType, 'AUDIENCE');
+
+  // 2) Participant registration -> extensionless Android gallery PNG file succeeds cleanly
+  const partMobileReg = await callApiOverHttp(handlers.registrations, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      registrationType: 'PARTICIPANT',
+      entryType: 'individual',
+      expectedFeeInr: 99,
+      fullName: 'Kavya Menon',
+      email: 'kavya.mobile@example.com',
+      mobileNumber: '9876509876',
+      collegeName: 'RVCE',
+      city: 'Bengaluru',
+      categories: ['Poetry'],
+      teamOrIndividualName: 'Kavya Spoken',
+      participantCount: 1,
+      participantNames: 'Kavya Menon',
+      teamLeaderName: 'Kavya Menon',
+      emergencyContactNumber: '9876509870',
+      idempotencyKey: 'part-mobile-key-001',
+    }),
+  });
+  assert.equal(partMobileReg.status, 201);
+
+  const partGalleryForm = new FormData();
+  partGalleryForm.set('registrationId', partMobileReg.json.registrationId);
+  partGalleryForm.set('registrationType', 'PARTICIPANT');
+  partGalleryForm.set('entryType', 'individual');
+  partGalleryForm.set('expectedFeeInr', '99');
+  partGalleryForm.set('utr', 'PARTMOB445566');
+  partGalleryForm.set('idempotencyKey', 'part-mobile-key-001');
+  partGalleryForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), '100004821');
+  const partGalleryRes = await callApiOverHttp(handlers.paymentProof, {
+    method: 'POST',
+    body: partGalleryForm,
+  });
+  assert.equal(partGalleryRes.status, 201);
+  assert.equal(partGalleryRes.json.registrationType, 'PARTICIPANT');
+});
+
+

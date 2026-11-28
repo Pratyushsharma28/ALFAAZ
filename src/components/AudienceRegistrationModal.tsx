@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   AlertTriangle,
@@ -8,21 +8,17 @@ import {
   Clock,
   Edit3,
   Eye,
-  FileText,
-  ImageIcon,
   Loader2,
   Lock,
   QrCode,
   RefreshCw,
   ShieldCheck,
-  Trash2,
-  Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { EDITORIAL_EASE } from './MotionPrimitives';
+import { PaymentScreenshotUploader } from './PaymentScreenshotUploader';
 import {
-  ALLOWED_PROOF_EXTENSIONS,
   AUDIENCE_PASS_FEE_INR,
   AUDIENCE_PASS_OPTION,
   AudienceRegistrationFieldErrors,
@@ -49,7 +45,7 @@ const AUDIENCE_PAYMENT_INSTRUCTIONS = [
   'Open any UPI app (Google Pay, PhonePe, Paytm, BHIM) and scan the official ALFAAZ QR code.',
   `Enter and pay exactly ₹${AUDIENCE_PASS_FEE_INR} for 1 Audience Pass (Watch Only).`,
   'Copy the 12-digit UTR / UPI Reference ID from your payment confirmation screen.',
-  'Upload a clear screenshot or PDF receipt of the completed ₹59 transaction below.',
+  'Choose your payment screenshot (JPG, JPEG, PNG, or WEBP) of the completed ₹59 transaction below.',
   'An ALFAAZ organizer verifies your UTR & proof before issuing your Audience Pass QR ticket.',
 ];
 
@@ -90,8 +86,9 @@ export function AudienceRegistrationModal({
   const [fieldErrors, setFieldErrors] = useState<AudienceRegistrationFieldErrors>({});
 
   const [utr, setUtr] = useState('');
+  const [utrError, setUtrError] = useState<string | null>(null);
   const [proofFile, setProofFile] = useState<File | null>(null);
-  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [proofFileError, setProofFileError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [paymentFormError, setPaymentFormError] = useState<string | null>(null);
 
@@ -106,7 +103,7 @@ export function AudienceRegistrationModal({
     useState<BackendPaymentVerificationResult | null>(null);
 
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
-  const proofInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -114,7 +111,9 @@ export function AudienceRegistrationModal({
     setFormData(createInitialAudienceFormData());
     setFieldErrors({});
     setUtr('');
+    setUtrError(null);
     setProofFile(null);
+    setProofFileError(null);
     setUploadProgress(0);
     setPaymentFormError(null);
     setFlowStatus('idle');
@@ -125,18 +124,12 @@ export function AudienceRegistrationModal({
     idempotencyKeyRef.current = generateIdempotencyKey();
   }, [isOpen]);
 
-  useEffect(() => {
-    if (!proofFile || !proofFile.type.startsWith('image/')) {
-      setProofPreviewUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(proofFile);
-    setProofPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [proofFile]);
-
   const isBusy =
     flowStatus === 'preparing_registration' || flowStatus === 'uploading_proof';
+
+  const isUtrValid = validateUtr(utr) === null;
+  const isProofValid = proofFile !== null && validatePaymentProofFile(proofFile) === null;
+  const canSubmitPayment = !isBusy && isUtrValid && isProofValid;
 
   const handleRequestClose = useCallback(() => {
     if (isBusy) return;
@@ -145,8 +138,10 @@ export function AudienceRegistrationModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    const prevOverflow = document.body.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !isBusy) {
@@ -155,10 +150,17 @@ export function AudienceRegistrationModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [isOpen, isBusy, handleRequestClose]);
+
+  useEffect(() => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [step]);
 
   const updateField = <K extends keyof AudienceRegistrationFormData>(
     key: K,
@@ -180,23 +182,39 @@ export function AudienceRegistrationModal({
     if (Object.keys(errors).length > 0) return;
     setFlowStatus('upi_payment');
     setFlowError(null);
+    setPaymentFormError(null);
     setStep(2);
   };
 
-  const handleProofFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0] ?? null;
-    if (!file) return;
-    const validationErr = validatePaymentProofFile(file);
-    if (validationErr) {
-      setPaymentFormError(validationErr);
-      return;
-    }
+  const handleSelectProofFile = (selectedFile: File) => {
+    setProofFile(selectedFile);
+    setProofFileError(null);
     setPaymentFormError(null);
-    setProofFile(file);
+    setFlowError(null);
+    setUploadProgress(0);
+    if (flowStatus === 'error') {
+      setFlowStatus('upi_payment');
+    }
+  };
+
+  const handleProofValidationError = (message: string) => {
+    setProofFile(null);
+    setProofFileError(message);
+    setPaymentFormError(null);
+    setUploadProgress(0);
+  };
+
+  const handleRemoveProofFile = () => {
+    setProofFile(null);
+    setProofFileError(null);
+    setPaymentFormError(null);
+    setUploadProgress(0);
   };
 
   const handlePaymentProofSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (isBusy) return;
+
     setPaymentFormError(null);
     setFlowError(null);
 
@@ -207,15 +225,17 @@ export function AudienceRegistrationModal({
       return;
     }
 
-    const utrError = validateUtr(utr);
-    if (utrError) {
-      setPaymentFormError(utrError);
+    const nextUtrError = validateUtr(utr);
+    setUtrError(nextUtrError);
+    if (nextUtrError) {
+      setPaymentFormError(nextUtrError);
       return;
     }
 
     const fileError = validatePaymentProofFile(proofFile);
+    setProofFileError(fileError);
     if (fileError || !proofFile) {
-      setPaymentFormError(fileError || 'Please attach your UPI payment screenshot or PDF.');
+      setPaymentFormError(fileError || 'Please choose your payment screenshot to continue.');
       return;
     }
 
@@ -233,7 +253,7 @@ export function AudienceRegistrationModal({
         registrationId: reg.registrationId,
         registrationType: 'AUDIENCE',
         entryType: 'individual',
-        utr,
+        utr: utr.trim(),
         proofFile,
         idempotencyKey: `${idempotencyKeyRef.current}_proof`,
         onProgress: (pct) => setUploadProgress(pct),
@@ -247,7 +267,8 @@ export function AudienceRegistrationModal({
           ? err.message
           : err instanceof Error
             ? err.message
-            : 'Unable to submit your Audience registration right now.';
+            : 'Unable to submit your Audience registration right now. Please tap retry.';
+      setUploadProgress(0);
       setFlowStatus('error');
       setFlowError(message);
     }
@@ -490,7 +511,7 @@ export function AudienceRegistrationModal({
           animate={{ opacity: 1 }}
           exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0 }}
           transition={shouldReduceMotion ? { duration: 0.01 } : { duration: 0.2 }}
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#050505]/92 p-4 backdrop-blur-md sm:items-center sm:p-6"
+          className="fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-[#050505]/92 px-3 py-3 md:backdrop-blur-md sm:p-6"
           onClick={handleRequestClose}
         >
           <motion.div
@@ -499,10 +520,10 @@ export function AudienceRegistrationModal({
             exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.985 }}
             transition={shouldReduceMotion ? { duration: 0.01 } : { duration: 0.28, ease: EDITORIAL_EASE }}
             onClick={(e) => e.stopPropagation()}
-            className="relative my-auto w-full max-w-4xl border border-[#00E5FF]/40 bg-[#070709] p-5 shadow-[0_24px_80px_rgba(0,229,255,0.16)] sm:p-8"
+            className="relative flex max-h-[94dvh] w-full max-w-4xl flex-col overflow-hidden border border-[#00E5FF]/40 bg-[#070709] shadow-[0_24px_80px_rgba(0,229,255,0.16)]"
           >
             {/* Header */}
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EAE7E0]/15 pb-5">
+            <div className="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b border-[#EAE7E0]/15 bg-[#070709] px-5 py-4 sm:px-8 sm:py-5">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="border border-[#00E5FF]/55 bg-[#051820] px-2.5 py-0.5 font-mono-num text-[10px] font-bold tracking-widest text-[#00E5FF] uppercase">
@@ -543,7 +564,7 @@ export function AudienceRegistrationModal({
             </div>
 
             {/* Step Indicator */}
-            <div className="mt-5 grid grid-cols-2 gap-2 text-xs">
+            <div className="grid shrink-0 grid-cols-2 gap-2 border-b border-[#EAE7E0]/12 bg-[#060608] px-5 py-3 text-xs sm:px-8">
               <div
                 className={`border px-3 py-2 font-mono-num uppercase ${
                   step === 1
@@ -564,8 +585,8 @@ export function AudienceRegistrationModal({
               </div>
             </div>
 
-            {/* Body */}
-            <div className="mt-6">
+            {/* Scrollable Body */}
+            <div ref={scrollBodyRef} className="flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-8 sm:py-6">
               {flowStatus === 'submitted_pending' ||
               flowStatus === 'success' ||
               flowStatus === 'failed' ? (
@@ -846,7 +867,7 @@ export function AudienceRegistrationModal({
                   <form
                     onSubmit={handlePaymentProofSubmit}
                     noValidate
-                    className="space-y-4 border border-[#EAE7E0]/18 bg-[#08080A] p-5"
+                    className="space-y-5 border border-[#EAE7E0]/18 bg-[#08080A] p-4 sm:p-5"
                   >
                     <div>
                       <label
@@ -858,110 +879,80 @@ export function AudienceRegistrationModal({
                       <input
                         id="aud-utr-input"
                         type="text"
+                        autoComplete="off"
                         value={utr}
                         disabled={isBusy}
                         onChange={(e) => {
-                          setUtr(e.target.value);
+                          const nextVal = e.target.value;
+                          setUtr(nextVal);
+                          if (utrError) setUtrError(validateUtr(nextVal));
                           if (paymentFormError) setPaymentFormError(null);
+                          if (flowError) setFlowError(null);
+                        }}
+                        onBlur={() => {
+                          if (utr.trim()) setUtrError(validateUtr(utr));
                         }}
                         placeholder="e.g. 432819402819"
-                        className="mt-1.5 min-h-[44px] w-full border border-[#EAE7E0]/20 bg-[#050505] px-3.5 py-2.5 font-mono-num text-sm text-[#EAE7E0] placeholder:text-[#EAE7E0]/35 focus:border-[#00E5FF] focus:outline-none"
+                        className={`mt-1.5 min-h-[44px] w-full border bg-[#050505] px-3.5 py-2.5 font-mono-num text-sm text-[#EAE7E0] placeholder:text-[#EAE7E0]/35 focus:border-[#00E5FF] focus:outline-none ${
+                          utrError ? 'border-[#FF1744]' : 'border-[#EAE7E0]/20'
+                        }`}
                       />
-                    </div>
-
-                    <div>
-                      <span className="block font-mono-num text-[11px] font-semibold tracking-widest text-[#EAE7E0]/80 uppercase">
-                        Upload Payment Screenshot / PDF ({ALLOWED_PROOF_EXTENSIONS.join(', ')}, max 10 MB) *
-                      </span>
-                      <input
-                        ref={proofInputRef}
-                        type="file"
-                        accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
-                        onChange={handleProofFileChange}
-                        disabled={isBusy}
-                        className="sr-only"
-                      />
-
-                      {!proofFile ? (
-                        <button
-                          type="button"
-                          onClick={() => proofInputRef.current?.click()}
-                          disabled={isBusy}
-                          className="mt-2 flex min-h-[92px] w-full cursor-pointer flex-col items-center justify-center gap-2 border border-dashed border-[#00E5FF]/45 bg-[#050505] px-4 py-4 text-center transition-colors hover:border-[#00E5FF]"
-                        >
-                          <Upload className="h-5 w-5 text-[#00E5FF]" aria-hidden="true" />
-                          <span className="text-xs font-medium text-[#EAE7E0]/85">
-                            Click to attach your ₹{AUDIENCE_PASS_FEE_INR} UPI payment screenshot or PDF
-                          </span>
-                        </button>
+                      {utrError ? (
+                        <p role="alert" className="mt-1.5 text-xs font-medium text-[#FF6B81]">
+                          {utrError}
+                        </p>
                       ) : (
-                        <div className="mt-2 flex items-center justify-between gap-3 border border-[#00E5FF]/40 bg-[#050505] p-3">
-                          <div className="flex min-w-0 items-center gap-3">
-                            {proofPreviewUrl ? (
-                              <img
-                                src={proofPreviewUrl}
-                                alt="Uploaded proof preview"
-                                className="h-12 w-12 shrink-0 border border-[#EAE7E0]/20 object-cover"
-                              />
-                            ) : proofFile.type === 'application/pdf' ? (
-                              <FileText className="h-8 w-8 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-                            ) : (
-                              <ImageIcon className="h-8 w-8 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-                            )}
-                            <div className="min-w-0">
-                              <p className="truncate text-xs font-semibold text-[#EAE7E0]">
-                                {proofFile.name}
-                              </p>
-                              <p className="font-mono-num text-[11px] text-[#EAE7E0]/60">
-                                {(proofFile.size / 1024 / 1024).toFixed(2)} MB
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setProofFile(null);
-                              if (proofInputRef.current) proofInputRef.current.value = '';
-                            }}
-                            disabled={isBusy}
-                            aria-label="Remove uploaded file"
-                            className="cursor-pointer border border-[#EAE7E0]/20 p-2 text-[#EAE7E0]/75 hover:border-[#FF1744] hover:text-[#FF1744]"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
+                        <p className="mt-1.5 text-xs text-[#EAE7E0]/55">
+                          Enter the 6–36 character UTR / UPI Reference ID from your payment app.
+                        </p>
                       )}
                     </div>
 
-                    {flowStatus === 'uploading_proof' && (
-                      <div className="space-y-1.5">
-                        <div className="flex justify-between font-mono-num text-[11px] text-[#00E5FF]">
-                          <span>Uploading payment proof...</span>
-                          <span>{uploadProgress}%</span>
-                        </div>
-                        <div className="h-1.5 w-full bg-[#EAE7E0]/15">
-                          <div
-                            className="h-full bg-[#00E5FF] transition-all"
-                            style={{ width: `${uploadProgress}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
+                    <PaymentScreenshotUploader
+                      file={proofFile}
+                      error={proofFileError}
+                      disabled={isBusy}
+                      isUploading={flowStatus === 'uploading_proof'}
+                      uploadProgress={uploadProgress}
+                      uploadLabel="Uploading payment screenshot..."
+                      accent="cyan"
+                      onSelectFile={handleSelectProofFile}
+                      onValidationError={handleProofValidationError}
+                      onRemoveFile={handleRemoveProofFile}
+                    />
 
                     {(paymentFormError || flowError) && (
-                      <div className="flex items-start gap-2.5 border border-[#FF1744]/55 bg-[#1B070C] p-3 text-xs text-[#FF99AA]">
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2.5 border border-[#FF1744]/55 bg-[#1B070C] p-3 text-xs text-[#FF99AA]"
+                      >
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF1744]" aria-hidden="true" />
-                        <span>{paymentFormError || flowError}</span>
+                        <div>
+                          <p className="font-mono-num font-bold tracking-wider text-[#FF1744] uppercase">
+                            Upload / Verification Notice
+                          </p>
+                          <p className="mt-0.5">{paymentFormError || flowError}</p>
+                        </div>
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    {!canSubmitPayment && !isBusy && (
+                      <p className="font-mono-num text-[11px] text-[#EAE7E0]/65">
+                        {!isUtrValid && !isProofValid
+                          ? 'Enter your UPI Transaction ID / UTR and choose a payment screenshot to continue.'
+                          : !isUtrValid
+                            ? 'Enter a valid 6–36 character UPI Transaction ID / UTR to continue.'
+                            : 'Choose a valid payment screenshot (JPG, JPEG, PNG, or WEBP) to continue.'}
+                      </p>
+                    )}
+
+                    <div className="flex flex-col-reverse gap-3 border-t border-[#EAE7E0]/12 pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                       {!registrationRecord ? (
                         <button
                           type="button"
                           onClick={() => setStep(1)}
                           disabled={isBusy}
-                          className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 border border-[#EAE7E0]/25 px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase hover:border-[#EAE7E0]"
+                          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 border border-[#EAE7E0]/25 px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase hover:border-[#EAE7E0] disabled:opacity-50"
                         >
                           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                           Back
@@ -969,14 +960,14 @@ export function AudienceRegistrationModal({
                       ) : (
                         <span className="inline-flex items-center gap-1.5 text-[11px] text-[#EAE7E0]/60">
                           <ShieldCheck className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
-                          Server-verified ₹{AUDIENCE_PASS_FEE_INR} Audience Pass
+                          Details saved — retry upload anytime without restarting
                         </span>
                       )}
 
                       <button
                         type="submit"
-                        disabled={isBusy}
-                        className="inline-flex min-h-[46px] cursor-pointer items-center gap-2 border border-[#00E5FF] bg-[#00E5FF] px-6 py-3 font-display text-lg font-extrabold tracking-wider text-[#050505] uppercase transition-all hover:bg-[#33ebff] disabled:opacity-60 whitespace-nowrap"
+                        disabled={!canSubmitPayment}
+                        className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 border border-[#00E5FF] bg-[#00E5FF] px-6 py-3 font-display text-lg font-extrabold tracking-wider text-[#050505] uppercase transition-all hover:bg-[#33ebff] disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto whitespace-nowrap"
                       >
                         {isBusy ? (
                           <>
@@ -984,13 +975,17 @@ export function AudienceRegistrationModal({
                             <span>
                               {flowStatus === 'preparing_registration'
                                 ? 'Saving Details...'
-                                : 'Uploading Proof...'}
+                                : `Uploading (${uploadProgress}%)...`}
                             </span>
                           </>
                         ) : (
                           <>
                             <Lock className="h-4 w-4" aria-hidden="true" />
-                            <span>Submit Audience Registration · ₹{AUDIENCE_PASS_FEE_INR}</span>
+                            <span>
+                              {flowError
+                                ? `Retry Submit Payment · ₹${AUDIENCE_PASS_FEE_INR}`
+                                : `Continue & Submit Payment · ₹${AUDIENCE_PASS_FEE_INR}`}
+                            </span>
                           </>
                         )}
                       </button>
