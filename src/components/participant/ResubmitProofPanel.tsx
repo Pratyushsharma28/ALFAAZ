@@ -14,6 +14,7 @@ import {
   ParticipantApiError,
   resubmitRejectedProofWithProgress,
 } from '../../services/participantApi';
+import { logUploadDiagnostic } from '../../utils/uploadDiagnostics';
 import type { ParticipantRegistrationItem } from '../../types/participant';
 
 const OFFICIAL_ALFAAZ_QR_URL =
@@ -58,6 +59,12 @@ export function ResubmitProofPanel({
 
     setSubmitting(true);
     setUploadProgress(0);
+    logUploadDiagnostic('submit_start', {
+      source: 'my_tickets_resubmit',
+      fileName: proofFile.name,
+      fileType: proofFile.type,
+      fileSize: proofFile.size,
+    });
 
     try {
       const res = await resubmitRejectedProofWithProgress({
@@ -66,12 +73,24 @@ export function ResubmitProofPanel({
         proofFile,
         onProgress: (pct) => setUploadProgress(pct),
       });
+      logUploadDiagnostic('submit_result', {
+        source: 'my_tickets_resubmit',
+        valid: true,
+        httpStatus: 200,
+        message: res.status,
+      });
       setSuccessMsg(res.message);
       setUtr('');
       setProofFile(null);
       await onResubmitted();
     } catch (err) {
       setUploadProgress(0);
+      logUploadDiagnostic('submit_result', {
+        source: 'my_tickets_resubmit',
+        valid: false,
+        httpStatus: err instanceof ParticipantApiError ? err.statusCode : undefined,
+        reason: err instanceof ParticipantApiError ? err.code : 'UNKNOWN_ERROR',
+      });
       setServerError(
         err instanceof ParticipantApiError
           ? err.message

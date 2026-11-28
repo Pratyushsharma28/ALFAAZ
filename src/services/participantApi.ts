@@ -7,6 +7,7 @@ import type {
   ParticipantPortalPayload,
   TicketQrVerificationResponse,
 } from '../types/participant';
+import { getSafeProofUploadFilename } from '../types/registration';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 
@@ -217,7 +218,7 @@ export async function resubmitRejectedProofWithProgress(params: {
   const body = new FormData();
   body.append('registrationId', params.registrationId);
   body.append('utr', params.utr.trim());
-  const safeName = params.proofFile.name?.trim() || 'payment-screenshot.jpg';
+  const safeName = getSafeProofUploadFilename(params.proofFile);
   body.append('proof', params.proofFile, safeName);
 
   return new Promise((resolve, reject) => {

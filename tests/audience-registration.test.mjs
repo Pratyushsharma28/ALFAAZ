@@ -1430,6 +1430,74 @@ test('10. Mobile screenshot validation & upload supports JPG/PNG/WEBP/extensionl
       size: 10 * 1024 * 1024 + 1,
     };
     assert.match(regTypes.validatePaymentProofFile(oversized), /Maximum allowed size is 10 MB/i);
+
+    // Content-based inspection & normalization (empty MIME + extensionless Android file, unreadable, HEIC, spoofed)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const heicBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]);
+
+    // Android provider returns empty MIME AND extensionless filename
+    const androidEmptyMimeFile = makeFile(pngBytes, '100004821', '');
+    const androidInspected = await regTypes.inspectAndPreparePaymentProofFile(androidEmptyMimeFile);
+    assert.equal(androidInspected.ok, true);
+    assert.equal(androidInspected.detectedMime, 'image/png');
+    assert.equal(androidInspected.file.type, 'image/png');
+    assert.equal(androidInspected.file.name, '100004821.png');
+    assert.equal(regTypes.validatePaymentProofFile(androidInspected.file), null);
+
+    const jpgInspected = await regTypes.inspectAndPreparePaymentProofFile(
+      makeFile(jpgBytes, 'Screenshot_1', 'application/octet-stream')
+    );
+    assert.equal(jpgInspected.ok, true);
+    assert.equal(jpgInspected.detectedMime, 'image/jpeg');
+    assert.equal(jpgInspected.file.name, 'Screenshot_1.jpg');
+
+    const webpInspected = await regTypes.inspectAndPreparePaymentProofFile(
+      makeFile(webpBytes, 'gpay.webp', '')
+    );
+    assert.equal(webpInspected.ok, true);
+    assert.equal(webpInspected.detectedMime, 'image/webp');
+    assert.equal(webpInspected.file.type, 'image/webp');
+
+    // Null / cancelled selection
+    const cancelledInspect = await regTypes.inspectAndPreparePaymentProofFile(null);
+    assert.equal(cancelledInspect.ok, false);
+    assert.equal(cancelledInspect.reason, 'NO_FILE');
+
+    // Spoofed PNG containing plain text rejected client-side before upload
+    const spoofedInspect = await regTypes.inspectAndPreparePaymentProofFile(
+      makeFile(new TextEncoder().encode('not-actually-a-png'), 'fake.png', 'image/png')
+    );
+    assert.equal(spoofedInspect.ok, false);
+    assert.equal(spoofedInspect.reason, 'INVALID_CONTENT');
+
+    // HEIC detected by magic bytes even if extensionless
+    const heicInspect = await regTypes.inspectAndPreparePaymentProofFile(
+      makeFile(heicBytes, 'IMG_9999', '')
+    );
+    assert.equal(heicInspect.ok, false);
+    assert.equal(heicInspect.reason, 'HEIC_UNSUPPORTED');
+
+    // Unreadable URI-backed Android file surfaces explicit error instead of failing silently
+    const unreadableFile = {
+      name: 'content_uri_shot',
+      type: '',
+      size: 2048,
+      lastModified: Date.now(),
+      slice: () => ({
+        arrayBuffer: () => Promise.reject(new Error('NotReadableError')),
+      }),
+    };
+    const unreadableInspect = await regTypes.inspectAndPreparePaymentProofFile(unreadableFile);
+    assert.equal(unreadableInspect.ok, false);
+    assert.equal(unreadableInspect.reason, 'UNREADABLE');
+    assert.match(unreadableInspect.error, /Unable to read/i);
+
+    // Same-file reselection produces identical normalized valid File
+    const reselectInspected = await regTypes.inspectAndPreparePaymentProofFile(androidEmptyMimeFile);
+    assert.equal(reselectInspected.ok, true);
+    assert.equal(reselectInspected.file.name, '100004821.png');
   } finally {
     rmSync(regTypesOut, { recursive: true, force: true });
   }
@@ -1547,6 +1615,44 @@ test('10. Mobile screenshot validation & upload supports JPG/PNG/WEBP/extensionl
   });
   assert.equal(partGalleryRes.status, 201);
   assert.equal(partGalleryRes.json.registrationType, 'PARTICIPANT');
+
+  // 3) Upload diagnostics utility records metadata only and supports clear
+  const diagOut = mkdtempSync(path.join(WORKSPACE_ROOT, '.tmp-diag-'));
+  try {
+    execFileSync(
+      path.join(WORKSPACE_ROOT, 'node_modules/.bin/esbuild'),
+      [
+        path.join(WORKSPACE_ROOT, 'src/utils/uploadDiagnostics.ts'),
+        '--bundle',
+        '--format=esm',
+        '--platform=node',
+        '--out-extension:.js=.mjs',
+        `--outdir=${diagOut}`,
+      ],
+      { cwd: WORKSPACE_ROOT, stdio: 'pipe' }
+    );
+    const diag = await import(pathToFileURL(path.join(diagOut, 'uploadDiagnostics.mjs')).href);
+    diag.clearUploadDiagnostics();
+    diag.logUploadDiagnostic('picker_opened', { source: 'files' });
+    diag.logUploadDiagnostic('validation_result', {
+      source: 'files',
+      fileName: '100004821.png',
+      fileType: 'image/png',
+      fileSize: 1024,
+      detectedMime: 'image/png',
+      valid: true,
+    });
+    const list = diag.getUploadDiagnostics();
+    assert.equal(list.length, 2);
+    assert.equal(list[0].stage, 'picker_opened');
+    assert.equal(list[1].detectedMime, 'image/png');
+    assert.equal(list[1].valid, true);
+    diag.clearUploadDiagnostics();
+    assert.equal(diag.getUploadDiagnostics().length, 0);
+  } finally {
+    rmSync(diagOut, { recursive: true, force: true });
+  }
 });
+
 
 

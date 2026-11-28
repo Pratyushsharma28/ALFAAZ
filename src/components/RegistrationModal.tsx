@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { EDITORIAL_EASE } from './MotionPrimitives';
 import { PaymentScreenshotUploader } from './PaymentScreenshotUploader';
+import { logUploadDiagnostic } from '../utils/uploadDiagnostics';
 import {
   BackendPaymentProofSubmissionResult,
   BackendPaymentVerificationResult,
@@ -134,6 +135,8 @@ export function RegistrationModal({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const prevPaymentStatusRef = useRef<PaymentFlowStatus>('idle');
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const selectedPass = ENTRY_PASS_OPTIONS[formData.entryType];
   const backendReady = isBackendConfigured();
@@ -144,6 +147,9 @@ export function RegistrationModal({
     paymentStatus === 'creating_order' ||
     paymentStatus === 'opening_checkout' ||
     paymentStatus === 'processing';
+
+  const isBusyRef = useRef(isBusyPaymentState);
+  isBusyRef.current = isBusyPaymentState;
 
   // Sync incoming trigger preset when opening the modal fresh (or after a completed registration)
   useEffect(() => {
@@ -194,25 +200,22 @@ export function RegistrationModal({
     wasOpenRef.current = isOpen;
   }, [isOpen, initialPassTier, initialCategory, paymentStatus]);
 
-  // Prevent background scrolling while modal is open
+  // Prevent background body scrolling while modal is open (avoid locking html root on Android)
   useEffect(() => {
     if (!isOpen) return;
     const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
     };
   }, [isOpen]);
 
   const handleSafeClose = useCallback(() => {
-    if (isBusyPaymentState) return;
-    onClose();
-  }, [isBusyPaymentState, onClose]);
+    if (isBusyRef.current) return;
+    onCloseRef.current();
+  }, []);
 
-  // Keyboard Escape + focus restoration
+  // Keyboard Escape + focus restoration strictly on open/close transitions
   useEffect(() => {
     if (!isOpen) return;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
@@ -222,9 +225,9 @@ export function RegistrationModal({
     }, 50);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !isBusyRef.current) {
         event.preventDefault();
-        handleSafeClose();
+        onCloseRef.current();
       }
     };
 
@@ -234,9 +237,9 @@ export function RegistrationModal({
       window.removeEventListener('keydown', onKeyDown);
       previousFocusRef.current?.focus?.();
     };
-  }, [isOpen, handleSafeClose]);
+  }, [isOpen]);
 
-  // Scroll modal body to top on step/view changes, but keep position when recovering from an upload error
+  // Scroll modal backdrop to top on step/view changes, keeping position when recovering from upload error
   useEffect(() => {
     const prevStatus = prevPaymentStatusRef.current;
     prevPaymentStatusRef.current = paymentStatus;
@@ -453,6 +456,12 @@ export function RegistrationModal({
 
     setPaymentMessage('');
     setUploadProgress(0);
+    logUploadDiagnostic('submit_start', {
+      source: 'participant_modal',
+      fileName: proofFile.name,
+      fileType: proofFile.type,
+      fileSize: proofFile.size,
+    });
 
     try {
       let registration = cachedRegistration;
@@ -470,6 +479,13 @@ export function RegistrationModal({
         proofFile,
         idempotencyKey,
         onProgress: (percent) => setUploadProgress(percent),
+      });
+
+      logUploadDiagnostic('submit_result', {
+        source: 'participant_modal',
+        valid: true,
+        httpStatus: 201,
+        message: submitted.status,
       });
 
       setProofResult(submitted);
@@ -496,6 +512,13 @@ export function RegistrationModal({
     } catch (err) {
       setUploadProgress(0);
       setPaymentStatus('upi_payment');
+      const statusCode = err instanceof RegistrationApiError ? err.statusCode : undefined;
+      logUploadDiagnostic('submit_result', {
+        source: 'participant_modal',
+        valid: false,
+        httpStatus: statusCode,
+        reason: err instanceof RegistrationApiError ? err.code : 'UNKNOWN_ERROR',
+      });
       if (err instanceof RegistrationApiError) {
         setPaymentMessage(err.message);
       } else {
@@ -665,6 +688,7 @@ export function RegistrationModal({
     <AnimatePresence>
       {isOpen && (
         <motion.div
+          ref={scrollContainerRef}
           key="alfaaz-registration-backdrop"
           role="dialog"
           aria-modal="true"
@@ -672,24 +696,19 @@ export function RegistrationModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={shouldReduceMotion ? { duration: 0.01 } : { duration: 0.28, ease: EDITORIAL_EASE }}
+          transition={shouldReduceMotion ? { duration: 0.01 } : { duration: 0.22, ease: EDITORIAL_EASE }}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               handleSafeClose();
             }
           }}
-          className="fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-[#050505]/92 px-3 py-3 md:backdrop-blur-md sm:p-6"
+          className="fixed inset-0 z-[60] overflow-y-auto overscroll-contain bg-[#050505]/95 px-3 py-4 sm:p-6"
         >
-          <motion.div
-            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 18, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.97 }}
-            transition={
-              shouldReduceMotion ? { duration: 0.01 } : { duration: 0.36, ease: EDITORIAL_EASE }
-            }
-            onClick={(e) => e.stopPropagation()}
-            className="underground-surface relative flex max-h-[94dvh] w-full max-w-[780px] flex-col overflow-hidden border border-[#FF1744]/40 bg-[#050505] text-[#EAE7E0] shadow-[0_32px_90px_rgba(0,0,0,0.95),0_0_48px_rgba(255,23,68,0.18)]"
-          >
+          <div className="flex min-h-full items-center justify-center">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="underground-surface relative my-auto flex w-full max-w-[780px] flex-col border border-[#FF1744]/40 bg-[#050505] text-[#EAE7E0] shadow-[0_32px_90px_rgba(0,0,0,0.95),0_0_48px_rgba(255,23,68,0.18)]"
+            >
             {/* Top Crimson Accent Hairline */}
             <div
               aria-hidden="true"
@@ -782,11 +801,8 @@ export function RegistrationModal({
               </div>
             )}
 
-            {/* Scrollable Body */}
-            <div
-              ref={scrollContainerRef}
-              className="flex-1 overflow-y-auto overscroll-contain px-5 py-6 sm:px-7 sm:py-7"
-            >
+            {/* Modal Body */}
+            <div className="px-5 py-6 sm:px-7 sm:py-7">
               {showPaymentOverlayView ? (
                 <PaymentStatusPanel
                   status={paymentStatus}
@@ -1424,7 +1440,8 @@ export function RegistrationModal({
                 )}
               </div>
             )}
-          </motion.div>
+            </div>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>
@@ -1624,12 +1641,7 @@ function PaymentStatusPanel({
     const canSubmit = !isSubmitting && isUtrValid && isFileValid;
 
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.24, ease: EDITORIAL_EASE }}
-        className="space-y-6"
-      >
+      <div className="space-y-6">
         {/* Top PAY TO ALFAAZ Hero Banner */}
         <div className="border border-[#FF6D00]/45 bg-gradient-to-br from-[#120608] via-[#0B0608] to-[#070709] p-5 shadow-[0_0_32px_rgba(255,23,68,0.16)]">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1878,7 +1890,7 @@ function PaymentStatusPanel({
             )}
           </button>
         </div>
-      </motion.div>
+      </div>
     );
   }
 

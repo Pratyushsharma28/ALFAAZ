@@ -370,6 +370,8 @@ export const ALLOWED_PROOF_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] as co
 
 export const SUPPORTED_SCREENSHOT_FORMATS_LABEL = 'JPG, JPEG, PNG, WEBP';
 
+export type SupportedImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
+
 const MIME_TO_EXTENSION: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',
@@ -388,7 +390,10 @@ export function validateUtr(raw: string): string | null {
   return null;
 }
 
-export function getSafeProofUploadFilename(file: File): string {
+export function getSafeProofUploadFilename(
+  file: Pick<File, 'name' | 'type'>,
+  overrideMime?: string
+): string {
   const rawName = (file.name || '').trim();
   const lowerName = rawName.toLowerCase();
   const hasSupportedExt = ALLOWED_PROOF_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
@@ -396,7 +401,7 @@ export function getSafeProofUploadFilename(file: File): string {
     return rawName;
   }
 
-  const normalizedMime = (file.type || '').trim().toLowerCase();
+  const normalizedMime = (overrideMime || file.type || '').trim().toLowerCase();
   const inferredExt = MIME_TO_EXTENSION[normalizedMime] ?? '.jpg';
   const baseName = rawName ? rawName.replace(/\.[^.]+$/, '') : 'payment-screenshot';
   return `${baseName || 'payment-screenshot'}${inferredExt}`;
@@ -415,6 +420,53 @@ export function formatProofFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function detectClientImageSignature(
+  bytes: Uint8Array
+): SupportedImageMime | 'image/heic' | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx' || brand === 'mif1' || brand === 'msf1' || brand === 'heif') {
+      return 'image/heic';
+    }
+  }
+  return null;
 }
 
 export function validatePaymentProofFile(file: File | null): string | null {
@@ -465,3 +517,144 @@ export function validatePaymentProofFile(file: File | null): string | null {
 
   return null;
 }
+
+export interface InspectedProofFileResult {
+  ok: true;
+  file: File;
+  detectedMime: SupportedImageMime;
+}
+
+export interface InspectedProofFileError {
+  ok: false;
+  error: string;
+  reason:
+    | 'NO_FILE'
+    | 'EMPTY_FILE'
+    | 'TOO_LARGE'
+    | 'UNREADABLE'
+    | 'HEIC_UNSUPPORTED'
+    | 'INVALID_CONTENT'
+    | 'INVALID_EXTENSION';
+}
+
+/**
+ * Safely verifies both file metadata and the first 16 magic bytes of a user-selected
+ * File. Handles Android providers that return empty MIME types or extensionless names,
+ * catches unreadable URI-backed files, and normalizes the resulting File wrapper so
+ * preview and backend submission remain consistent.
+ */
+export async function inspectAndPreparePaymentProofFile(
+  file: File | null
+): Promise<InspectedProofFileResult | InspectedProofFileError> {
+  if (!file) {
+    return {
+      ok: false,
+      reason: 'NO_FILE',
+      error: 'Please choose your payment screenshot to continue.',
+    };
+  }
+
+  if (file.size <= 0) {
+    return {
+      ok: false,
+      reason: 'EMPTY_FILE',
+      error: 'Selected screenshot file appears to be empty (0 bytes). Please choose another image.',
+    };
+  }
+
+  if (file.size > MAX_PROOF_FILE_SIZE_BYTES) {
+    return {
+      ok: false,
+      reason: 'TOO_LARGE',
+      error: `Screenshot is too large (${formatProofFileSize(file.size)}). Maximum allowed size is 10 MB.`,
+    };
+  }
+
+  const lowerName = (file.name || '').trim().toLowerCase();
+  const normalizedMime = (file.type || '').trim().toLowerCase();
+
+  if (
+    normalizedMime === 'image/heic' ||
+    normalizedMime === 'image/heif' ||
+    lowerName.endsWith('.heic') ||
+    lowerName.endsWith('.heif')
+  ) {
+    return {
+      ok: false,
+      reason: 'HEIC_UNSUPPORTED',
+      error: 'HEIC/HEIF photos are not supported. Please upload a JPG, JPEG, PNG, or WEBP screenshot.',
+    };
+  }
+
+  const dotIndex = lowerName.lastIndexOf('.');
+  const hasAnyExtension = dotIndex > 0 && dotIndex < lowerName.length - 1;
+  const hasAllowedExtension = ALLOWED_PROOF_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  if (hasAnyExtension && !hasAllowedExtension) {
+    return {
+      ok: false,
+      reason: 'INVALID_EXTENSION',
+      error: 'Unsupported file format. Please select a JPG, JPEG, PNG, or WEBP screenshot.',
+    };
+  }
+
+  let headerBytes: Uint8Array;
+  try {
+    const headerBuffer = await file.slice(0, 16).arrayBuffer();
+    headerBytes = new Uint8Array(headerBuffer);
+  } catch {
+    return {
+      ok: false,
+      reason: 'UNREADABLE',
+      error:
+        'Unable to read the selected screenshot from your device. Please try "Choose from Files" or pick another image.',
+    };
+  }
+
+  if (headerBytes.length === 0) {
+    return {
+      ok: false,
+      reason: 'UNREADABLE',
+      error:
+        'The selected file returned no readable image data. Please try "Choose from Files" or pick another screenshot.',
+    };
+  }
+
+  const signature = detectClientImageSignature(headerBytes);
+  if (signature === 'image/heic') {
+    return {
+      ok: false,
+      reason: 'HEIC_UNSUPPORTED',
+      error: 'HEIC/HEIF photos are not supported. Please upload a JPG, JPEG, PNG, or WEBP screenshot.',
+    };
+  }
+
+  if (!signature) {
+    return {
+      ok: false,
+      reason: 'INVALID_CONTENT',
+      error:
+        'Selected file is not a valid JPG, JPEG, PNG, or WEBP image. Please choose your payment screenshot.',
+    };
+  }
+
+  const safeName = getSafeProofUploadFilename(file, signature);
+  const needsNormalization =
+    !file.type ||
+    file.type.toLowerCase() === 'application/octet-stream' ||
+    file.name !== safeName ||
+    (file.type.toLowerCase() === 'image/jpg' && signature === 'image/jpeg');
+
+  const preparedFile = needsNormalization
+    ? new File([file], safeName, {
+        type: signature,
+        lastModified: typeof file.lastModified === 'number' ? file.lastModified : Date.now(),
+      })
+    : file;
+
+  return {
+    ok: true,
+    file: preparedFile,
+    detectedMime: signature,
+  };
+}
+

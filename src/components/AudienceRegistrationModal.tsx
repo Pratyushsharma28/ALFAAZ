@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { EDITORIAL_EASE } from './MotionPrimitives';
 import { PaymentScreenshotUploader } from './PaymentScreenshotUploader';
+import { logUploadDiagnostic } from '../utils/uploadDiagnostics';
 import {
   AUDIENCE_PASS_FEE_INR,
   AUDIENCE_PASS_OPTION,
@@ -104,57 +105,61 @@ export function AudienceRegistrationModal({
 
   const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!isOpen) return;
-    setStep(1);
-    setFormData(createInitialAudienceFormData());
-    setFieldErrors({});
-    setUtr('');
-    setUtrError(null);
-    setProofFile(null);
-    setProofFileError(null);
-    setUploadProgress(0);
-    setPaymentFormError(null);
-    setFlowStatus('idle');
-    setFlowError(null);
-    setRegistrationRecord(null);
-    setProofSubmission(null);
-    setVerificationResult(null);
-    idempotencyKeyRef.current = generateIdempotencyKey();
+    if (isOpen && !wasOpenRef.current) {
+      setStep(1);
+      setFormData(createInitialAudienceFormData());
+      setFieldErrors({});
+      setUtr('');
+      setUtrError(null);
+      setProofFile(null);
+      setProofFileError(null);
+      setUploadProgress(0);
+      setPaymentFormError(null);
+      setFlowStatus('idle');
+      setFlowError(null);
+      setRegistrationRecord(null);
+      setProofSubmission(null);
+      setVerificationResult(null);
+      idempotencyKeyRef.current = generateIdempotencyKey();
+    }
+    wasOpenRef.current = isOpen;
   }, [isOpen]);
 
   const isBusy =
     flowStatus === 'preparing_registration' || flowStatus === 'uploading_proof';
+  const isBusyRef = useRef(isBusy);
+  isBusyRef.current = isBusy;
 
   const isUtrValid = validateUtr(utr) === null;
   const isProofValid = proofFile !== null && validatePaymentProofFile(proofFile) === null;
   const canSubmitPayment = !isBusy && isUtrValid && isProofValid;
 
   const handleRequestClose = useCallback(() => {
-    if (isBusy) return;
-    onClose();
-  }, [isBusy, onClose]);
+    if (isBusyRef.current) return;
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
     const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isBusy) {
-        handleRequestClose();
+      if (event.key === 'Escape' && !isBusyRef.current) {
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isOpen, isBusy, handleRequestClose]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (scrollBodyRef.current) {
@@ -239,6 +244,13 @@ export function AudienceRegistrationModal({
       return;
     }
 
+    logUploadDiagnostic('submit_start', {
+      source: 'audience_modal',
+      fileName: proofFile.name,
+      fileType: proofFile.type,
+      fileSize: proofFile.size,
+    });
+
     try {
       let reg = registrationRecord;
       if (!reg) {
@@ -259,6 +271,13 @@ export function AudienceRegistrationModal({
         onProgress: (pct) => setUploadProgress(pct),
       });
 
+      logUploadDiagnostic('submit_result', {
+        source: 'audience_modal',
+        valid: true,
+        httpStatus: 201,
+        message: proofResult.status,
+      });
+
       setProofSubmission(proofResult);
       setFlowStatus('submitted_pending');
     } catch (err) {
@@ -268,6 +287,12 @@ export function AudienceRegistrationModal({
           : err instanceof Error
             ? err.message
             : 'Unable to submit your Audience registration right now. Please tap retry.';
+      logUploadDiagnostic('submit_result', {
+        source: 'audience_modal',
+        valid: false,
+        httpStatus: err instanceof RegistrationApiError ? err.statusCode : undefined,
+        reason: err instanceof RegistrationApiError ? err.code : 'UNKNOWN_ERROR',
+      });
       setUploadProgress(0);
       setFlowStatus('error');
       setFlowError(message);
@@ -504,6 +529,7 @@ export function AudienceRegistrationModal({
     <AnimatePresence>
       {isOpen && (
         <motion.div
+          ref={scrollBodyRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="audience-modal-title"
@@ -511,17 +537,18 @@ export function AudienceRegistrationModal({
           animate={{ opacity: 1 }}
           exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0 }}
           transition={shouldReduceMotion ? { duration: 0.01 } : { duration: 0.2 }}
-          className="fixed inset-0 z-50 flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-[#050505]/92 px-3 py-3 md:backdrop-blur-md sm:p-6"
-          onClick={handleRequestClose}
+          className="fixed inset-0 z-[60] overflow-y-auto overscroll-contain bg-[#050505]/95 px-3 py-4 sm:p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              handleRequestClose();
+            }
+          }}
         >
-          <motion.div
-            initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 18, scale: 0.985 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.985 }}
-            transition={shouldReduceMotion ? { duration: 0.01 } : { duration: 0.28, ease: EDITORIAL_EASE }}
-            onClick={(e) => e.stopPropagation()}
-            className="relative flex max-h-[94dvh] w-full max-w-4xl flex-col overflow-hidden border border-[#00E5FF]/40 bg-[#070709] shadow-[0_24px_80px_rgba(0,229,255,0.16)]"
-          >
+          <div className="flex min-h-full items-center justify-center">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative my-auto flex w-full max-w-4xl flex-col border border-[#00E5FF]/40 bg-[#070709] shadow-[0_24px_80px_rgba(0,229,255,0.16)]"
+            >
             {/* Header */}
             <div className="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b border-[#EAE7E0]/15 bg-[#070709] px-5 py-4 sm:px-8 sm:py-5">
               <div>
@@ -585,8 +612,8 @@ export function AudienceRegistrationModal({
               </div>
             </div>
 
-            {/* Scrollable Body */}
-            <div ref={scrollBodyRef} className="flex-1 overflow-y-auto overscroll-contain px-5 py-5 sm:px-8 sm:py-6">
+            {/* Modal Body */}
+            <div className="px-5 py-5 sm:px-8 sm:py-6">
               {flowStatus === 'submitted_pending' ||
               flowStatus === 'success' ||
               flowStatus === 'failed' ? (
@@ -994,8 +1021,9 @@ export function AudienceRegistrationModal({
                 </div>
               )}
             </div>
-          </motion.div>
-        </motion.div>
+          </div>
+        </div>
+      </motion.div>
       )}
     </AnimatePresence>
   );
