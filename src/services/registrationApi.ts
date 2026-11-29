@@ -3,6 +3,8 @@ import {
   AudienceRegistrationFormData,
   BackendPaymentProofSubmissionResult,
   BackendPaymentVerificationResult,
+  BackendCashfreeOrderResult,
+  BackendCashfreeStatusResult,
   BackendRazorpayOrderResult,
   BackendRegistrationResult,
   ENTRY_PASS_OPTIONS,
@@ -36,6 +38,8 @@ export const REGISTRATION_API_ENDPOINTS = {
   createRazorpayOrder: '/api/payments/razorpay/create-order',
   verifyRazorpayPayment: '/api/payments/razorpay/verify',
   checkPaymentStatus: '/api/payments/razorpay/status',
+  createCashfreeOrder: '/api/payments/cashfree/create-order',
+  checkCashfreeStatus: '/api/payments/cashfree/status',
 } as const;
 
 export class RegistrationApiError extends Error {
@@ -379,5 +383,29 @@ export async function checkPaymentStatus(params: {
 
   return getJson<BackendPaymentVerificationResult>(
     `${REGISTRATION_API_ENDPOINTS.checkPaymentStatus}?${query.toString()}`
+  );
+}
+
+/**
+ * Create a Cashfree order. The server calculates the authoritative fee.
+ */
+export async function createCashfreeOrder(params: {
+  registrationId: string;
+}): Promise<BackendCashfreeOrderResult> {
+  return postJson<BackendCashfreeOrderResult>(
+    REGISTRATION_API_ENDPOINTS.createCashfreeOrder,
+    params
+  );
+}
+
+/**
+ * Verify a Cashfree order with the backend, never from the browser redirect alone.
+ */
+export async function checkCashfreeStatus(params: {
+  orderId: string;
+}): Promise<BackendCashfreeStatusResult> {
+  const query = new URLSearchParams({ order_id: params.orderId });
+  return getJson<BackendCashfreeStatusResult>(
+    `${REGISTRATION_API_ENDPOINTS.checkCashfreeStatus}?${query.toString()}`
   );
 }

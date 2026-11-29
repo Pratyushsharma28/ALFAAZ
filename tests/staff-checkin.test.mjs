@@ -176,6 +176,7 @@ function createStatefulMockSupabase() {
         created_at: '2026-12-09T13:05:00.000Z',
       },
     ],
+    cashfree_orders: [],
     ticket_checkins: [],
     ticket_checkin_audit_logs: [],
     failNextAuditInsert: false,

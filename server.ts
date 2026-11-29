@@ -6,6 +6,8 @@ import { createServer as createViteServer } from 'vite';
 import registrationsHandler from './api/registrations.js';
 import paymentProofHandler from './api/registrations/payment-proof.js';
 import paymentStatusHandler from './api/payments/razorpay/status.js';
+import cashfreeCreateOrderHandler from './api/payments/cashfree/create-order.js';
+import cashfreeStatusHandler from './api/payments/cashfree/status.js';
 import participantOtpHandler from './api/participant/auth/request-otp.js';
 import participantRegistrationsHandler from './api/participant/registrations.js';
 import participantResubmitHandler from './api/participant/resubmit-proof.js';
@@ -37,6 +39,14 @@ async function startServer() {
 
   app.all('/api/payments/razorpay/status', (req, res) => {
     void paymentStatusHandler(req, res);
+  });
+
+  app.all('/api/payments/cashfree/create-order', (req, res) => {
+    void cashfreeCreateOrderHandler(req, res);
+  });
+
+  app.all('/api/payments/cashfree/status', (req, res) => {
+    void cashfreeStatusHandler(req, res);
   });
 
   app.all('/api/participant/auth/request-otp', (req, res) => {

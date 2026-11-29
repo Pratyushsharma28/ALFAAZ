@@ -80,6 +80,7 @@ function createMockSupabaseServer({ omitRegistrationTypeColumn = false } = {}) {
     ],
     registrations: [],
     payment_submissions: [],
+    cashfree_orders: [],
     ticket_checkins: [],
     ticket_checkin_audit_logs: [],
     storageObjects: new Map(),

@@ -21,6 +21,7 @@ const AdminPortal = lazy(() => import('./components/admin/AdminPortal'));
 const ParticipantPortal = lazy(() => import('./components/participant/ParticipantPortal'));
 const TicketVerificationPage = lazy(() => import('./components/participant/TicketVerificationPage'));
 const StaffCheckinPortal = lazy(() => import('./components/staff/StaffCheckinPortal'));
+const PaymentResultPage = lazy(() => import('./pages/PaymentResultPage'));
 
 function isAdminPath(pathname: string): boolean {
   const normalized = pathname.replace(/\/+$/, '') || '/';
@@ -50,6 +51,11 @@ function isMyTicketsPath(pathname: string): boolean {
     normalized === '/my-registrations' ||
     normalized.startsWith('/my-registrations/')
   );
+}
+
+function isPaymentResultPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/payment-result';
 }
 
 function getInitialIntroOpen(): boolean {
@@ -94,6 +100,24 @@ export default function App() {
       setPathname(nextPath);
     }
   };
+
+  if (isPaymentResultPath(pathname)) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <Suspense
+          fallback={
+            <div className="underground-surface flex min-h-screen items-center justify-center bg-[#050505] text-[#EAE7E0]">
+              <p className="font-mono-num text-xs tracking-widest text-[#EAE7E0]/75 uppercase">
+                Loading Payment Verification...
+              </p>
+            </div>
+          }
+        >
+          <PaymentResultPage onNavigateHome={() => navigateTo('/')} />
+        </Suspense>
+      </MotionConfig>
+    );
+  }
 
   if (isAdminPath(pathname)) {
     return (
