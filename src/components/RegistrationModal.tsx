@@ -501,7 +501,7 @@ export function RegistrationModal({
       }
 
       setPaymentStatus('opening_checkout');
-      await openCashfreeCheckout(cashfreeOrder.paymentSessionId);
+      await openCashfreeCheckout(cashfreeOrder.paymentSessionId, cashfreeOrder.cashfreeMode);
     } catch (err) {
       setPaymentStatus('error');
       setPaymentMessage(

@@ -9,8 +9,8 @@ import {
 } from '../../../../api/_lib/httpUtils.js';
 
 import { getSupabaseAdminClient } from '../../../../api/_lib/supabaseAdmin.js';
+import { getCashfreeConfig } from './config.js';
 
-const CASHFREE_BASE_URL = 'https://' + 'sandbox.cashfree.com/pg';
 const CASHFREE_API_VERSION = '2026-01-01';
 
 export default async function handler(
@@ -20,25 +20,8 @@ export default async function handler(
   if (!handleCorsAndMethod(req, res, ['GET'])) return;
 
   try {
-    if (process.env.CASHFREE_ENV !== 'TEST') {
-      throw new ApiHttpError(
-        503,
-        'Cashfree Sandbox is not enabled for this deployment.',
-        'CASHFREE_TEST_ONLY'
-      );
-    }
-
-    const appId = process.env.CASHFREE_APP_ID?.trim();
-    const secretKey = process.env.CASHFREE_SECRET_KEY?.trim();
-
-    if (!appId || !secretKey) {
-      throw new ApiHttpError(
-        503,
-        'Cashfree payment configuration is incomplete.',
-        'CASHFREE_NOT_CONFIGURED'
-      );
-    }
-
+    const cashfreeConfig = getCashfreeConfig();
+    const { appId, secretKey, baseUrl } = cashfreeConfig;
     const orderId = getQueryParam(req, 'order_id');
 
     if (!/^alfaaz_[0-9a-f]{32}$/i.test(orderId)) {
@@ -78,7 +61,7 @@ export default async function handler(
     };
 
     const orderResponse = await fetch(
-      `${CASHFREE_BASE_URL}/orders/${encodeURIComponent(orderId)}`,
+      `${baseUrl}/orders/${encodeURIComponent(orderId)}`,
       { method: 'GET', headers }
     );
 
@@ -118,7 +101,7 @@ export default async function handler(
     const orderStatus = String(providerOrder.order_status ?? '').toUpperCase();
 
     const paymentsResponse = await fetch(
-      `${CASHFREE_BASE_URL}/orders/${encodeURIComponent(orderId)}/payments`,
+      `${baseUrl}/orders/${encodeURIComponent(orderId)}/payments`,
       { method: 'GET', headers }
     );
 

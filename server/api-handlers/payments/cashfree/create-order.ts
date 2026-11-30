@@ -17,6 +17,7 @@ import {
 } from '../../../../api/_lib/httpUtils.js';
 
 import { getSupabaseAdminClient } from '../../../../api/_lib/supabaseAdmin.js';
+import { getCashfreeConfig } from './config.js';
 
 function getReturnOrigin(): string {
   const configuredOrigin = process.env.CASHFREE_RETURN_ORIGIN?.trim();
@@ -84,25 +85,8 @@ export default async function handler(
   if (!handleCorsAndMethod(req, res, ['POST'])) return;
 
   try {
-    if (process.env.CASHFREE_ENV !== 'TEST') {
-      throw new ApiHttpError(
-        503,
-        'Cashfree Sandbox is not enabled for this deployment.',
-        'CASHFREE_TEST_ONLY'
-      );
-    }
-
-    const appId = process.env.CASHFREE_APP_ID?.trim();
-    const secretKey = process.env.CASHFREE_SECRET_KEY?.trim();
-
-    if (!appId || !secretKey) {
-      throw new ApiHttpError(
-        503,
-        'Cashfree payment configuration is incomplete.',
-        'CASHFREE_NOT_CONFIGURED'
-      );
-    }
-
+    const cashfreeConfig = getCashfreeConfig();
+    const { appId, secretKey, baseUrl, mode } = cashfreeConfig;
     const body = await readJsonBody(req);
     const registrationId =
       typeof body.registrationId === 'string' ? body.registrationId.trim() : '';
@@ -209,7 +193,7 @@ export default async function handler(
     const returnOrigin = getReturnOrigin();
     const returnUrl = `${returnOrigin}/payment-result?order_id=${encodeURIComponent(orderId)}`;
 
-    const cashfreeResponse = await fetch('https://' + 'sandbox.cashfree.com/pg/orders', {
+    const cashfreeResponse = await fetch(`${baseUrl}/orders`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -294,6 +278,7 @@ export default async function handler(
     sendJson(res, 201, {
       orderId,
       paymentSessionId,
+      cashfreeMode: mode,
       registrationId,
       amountInr,
       currency: 'INR',
