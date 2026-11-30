@@ -134,6 +134,7 @@ export type AudienceRegistrationFieldErrors = Partial<
 
 export type PaymentFlowStatus =
   | 'idle'
+  | 'payment_method'
   | 'upi_payment'
   | 'preparing_registration'
   | 'uploading_proof'
@@ -160,6 +161,24 @@ export interface BackendRazorpayOrderResult {
   currency: string;
   razorpayKeyId: string;
   registrationId: string;
+}
+
+export interface BackendCashfreeOrderResult {
+  orderId: string;
+  paymentSessionId: string;
+  registrationId: string;
+  amountInr: number;
+  currency: 'INR';
+}
+
+export interface BackendCashfreeStatusResult {
+  status: 'confirmed' | 'pending';
+  orderId: string;
+  registrationId: string;
+  amountPaid: number;
+  paymentId?: string;
+  verifiedStatusLabel: string;
+  message?: string;
 }
 
 export interface RazorpaySuccessPayload {

@@ -7,6 +7,7 @@ import {
   type ParsedUploadedFile,
 } from './httpUtils.js';
 import {
+  assertNoSuccessfulCashfreePayment,
   AUDIENCE_PASS_FEE_INR,
   AUTHORITATIVE_PASS_FEES_INR,
   type EntryPassTierId,
@@ -36,7 +37,7 @@ export type ParticipantPaymentStatusCode =
 export interface ParticipantPaymentHistoryItem {
   id: string;
   submittedAt: string;
-  paymentMethod: 'UPI';
+  paymentMethod: 'UPI' | 'Cashfree';
   amountSubmittedInr: number;
   utr: string;
   proofFileName: string;
@@ -378,6 +379,36 @@ async function fetchSubmissionsForRegistrations(
   return allRows;
 }
 
+
+async function fetchCashfreeOrdersForRegistrations(
+  supabase: SupabaseClient,
+  regIds: string[]
+): Promise<Record<string, unknown>[]> {
+  if (regIds.length === 0) return [];
+
+  const res = await supabase
+    .from('cashfree_orders')
+    .select('*')
+    .in('registration_id', regIds)
+    .order('created_at', { ascending: false });
+
+  if (res.error) {
+    // Keep existing UPI-only deployments working until the Cashfree
+    // table has been created there. Do not suppress other database errors.
+    if (res.error.code === 'PGRST205' || res.error.code === '42P01') {
+      return [];
+    }
+
+    throw new ApiHttpError(
+      500,
+      `Unable to load Cashfree payment history: ${res.error.message}`,
+      'DB_QUERY_ERROR'
+    );
+  }
+
+  return (res.data as Record<string, unknown>[] | null) ?? [];
+}
+
 function mapSubmissionRowToHistoryItem(
   row: Record<string, unknown>,
   fallbackAmountInr: number
@@ -449,12 +480,54 @@ function mapSubmissionRowToHistoryItem(
   };
 }
 
+function mapCashfreeOrderToHistoryItem(
+  row: Record<string, unknown>,
+  fallbackAmountInr: number
+): ParticipantPaymentHistoryItem {
+  const id = pickString(row, ['id', 'order_id'], randomUUID());
+  const rawStatus = pickString(row, ['payment_status'], 'PENDING');
+  // Only our backend's exact PAID state represents a confirmed Cashfree payment.
+  // Failed or abandoned checkout attempts are not admin-rejected UPI proofs.
+  const verificationStatus =
+    rawStatus.trim().toUpperCase() === 'PAID' ? 'verified' : 'pending';
+
+  const amountSubmittedInr =
+    pickNumber(row, ['amount_inr']) ?? fallbackAmountInr;
+  const paymentReference = pickString(row, ['cf_payment_id', 'order_id'], '—');
+  const submittedAt = pickString(row, ['payment_time', 'created_at']);
+
+  return {
+    id,
+    submittedAt,
+    paymentMethod: 'Cashfree',
+    amountSubmittedInr,
+    utr: paymentReference,
+    proofFileName: 'Cashfree Hosted Checkout',
+    proofSubmitted: false,
+    proofStatusLabel:
+      verificationStatus === 'verified'
+        ? 'Cashfree Payment Confirmed'
+        : 'Awaiting Cashfree Payment',
+    verificationStatus,
+    verificationStatusLabel:
+      verificationStatus === 'verified'
+        ? 'Verified — Cashfree Payment Confirmed'
+        : 'Payment Pending',
+    reviewedAt:
+      verificationStatus === 'verified'
+        ? pickOptionalString(row, ['payment_time', 'updated_at'])
+        : null,
+    rejectionReason: null,
+  };
+}
+
 function buildRegistrationItem(params: {
   regRow: Record<string, unknown>;
   submissions: Record<string, unknown>[];
+  cashfreeOrders: Record<string, unknown>[];
   requestOrigin: string;
 }): ParticipantRegistrationItem {
-  const { regRow, submissions, requestOrigin } = params;
+  const { regRow, submissions, cashfreeOrders, requestOrigin } = params;
 
   const registrationId = pickString(regRow, ['id', 'registration_id']);
   const registrationCode = pickString(
@@ -474,15 +547,18 @@ function buildRegistrationItem(params: {
       ? AUDIENCE_PASS_FEE_INR
       : AUTHORITATIVE_PASS_FEES_INR[entryType]);
 
-  const historyItems = submissions
-    .map((sub) => mapSubmissionRowToHistoryItem(sub, amountPayableInr))
-    .sort((a, b) => {
-      const timeA = a.submittedAt ? new Date(a.submittedAt).getTime() : 0;
-      const timeB = b.submittedAt ? new Date(b.submittedAt).getTime() : 0;
-      return timeB - timeA;
-    });
-
+  const historyItems = [
+    ...submissions.map((sub) => mapSubmissionRowToHistoryItem(sub, amountPayableInr)),
+    ...cashfreeOrders.map((order) => mapCashfreeOrderToHistoryItem(order, amountPayableInr)),
+  ].sort((a, b) => {
+    const timeA = a.submittedAt ? new Date(a.submittedAt).getTime() : 0;
+    const timeB = b.submittedAt ? new Date(b.submittedAt).getTime() : 0;
+    return timeB - timeA;
+  });
   const latestHistory = historyItems[0] ?? null;
+  const confirmedCashfreePayment = historyItems.find(
+    (item) => item.paymentMethod === 'Cashfree' && item.verificationStatus === 'verified'
+  );
 
   const regRawStatus = pickOptionalString(regRow, [
     'payment_status',
@@ -493,7 +569,9 @@ function buildRegistrationItem(params: {
 
   // Match Admin Dashboard reconciliation: honor explicit verified/rejected from latest submission or registration
   let reconciled: 'verified' | 'rejected' | 'pending' = 'pending';
-  if (latestHistory && latestHistory.verificationStatus !== 'pending') {
+  if (confirmedCashfreePayment) {
+    reconciled = 'verified';
+  } else if (latestHistory && latestHistory.verificationStatus !== 'pending') {
     reconciled = latestHistory.verificationStatus;
   } else if (regCanonical && regCanonical !== 'pending') {
     reconciled = regCanonical;
@@ -653,6 +731,7 @@ export async function getParticipantPortalData(params: {
   }
 
   const subRows = await fetchSubmissionsForRegistrations(supabase, regIds, regCodes);
+  const cashfreeRows = await fetchCashfreeOrdersForRegistrations(supabase, regIds);
 
   const items: ParticipantRegistrationItem[] = regRows.map((regRow) => {
     const regId = pickString(regRow, ['id', 'registration_id']);
@@ -667,9 +746,13 @@ export async function getParticipantPortalData(params: {
       );
     });
 
+    const matchingCashfreeOrders = cashfreeRows.filter(
+      (order) => pickString(order, ['registration_id']) === regId
+    );
     return buildRegistrationItem({
       regRow,
       submissions: matchingSubs,
+      cashfreeOrders: matchingCashfreeOrders,
       requestOrigin: params.requestOrigin,
     });
   });
@@ -749,10 +832,12 @@ export async function getVerifiedTicketPdfForParticipant(params: {
   const regId = pickString(regRow, ['id', 'registration_id']);
   const regCode = pickString(regRow, ['registration_code', 'reference_id', 'code'], regId);
   const subs = await fetchSubmissionsForRegistrations(supabase, regId ? [regId] : [], regCode ? [regCode] : []);
+  const cashfreeOrders = await fetchCashfreeOrdersForRegistrations(supabase, regId ? [regId] : []);
 
   const item = buildRegistrationItem({
     regRow,
     submissions: subs,
+    cashfreeOrders,
     requestOrigin: params.requestOrigin,
   });
 
@@ -854,6 +939,7 @@ export async function resubmitParticipantPaymentProof(params: {
 
   const regPrimaryId = pickString(regRow, ['id', 'registration_id'], registrationId);
   const regCode = pickString(regRow, ['registration_code', 'reference_id', 'code'], regPrimaryId);
+  await assertNoSuccessfulCashfreePayment(supabase, regPrimaryId);
   const existingSubs = await fetchSubmissionsForRegistrations(
     supabase,
     [regPrimaryId],
@@ -1177,10 +1263,12 @@ export async function verifyPublicTicketQr(params: {
     [regPrimaryId],
     regCode ? [regCode] : []
   );
+  const cashfreeOrders = await fetchCashfreeOrdersForRegistrations(supabase, [regPrimaryId]);
 
   const built = buildRegistrationItem({
     regRow,
     submissions: subs,
+    cashfreeOrders,
     requestOrigin: PRODUCTION_SITE_URL,
   });
 

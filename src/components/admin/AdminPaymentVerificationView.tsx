@@ -8,6 +8,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  AdminCashfreePaymentRecord,
   AdminPaymentSubmissionRecord,
   CanonicalPaymentStatus,
 } from '../../types/admin';
@@ -22,6 +23,8 @@ import {
 
 interface AdminPaymentVerificationViewProps {
   submissions: AdminPaymentSubmissionRecord[];
+  cashfreePayments: AdminCashfreePaymentRecord[];
+  warnings?: string[];
   isLoading: boolean;
   errorMessage: string | null;
   statusFilter?: 'all' | CanonicalPaymentStatus;
@@ -32,6 +35,8 @@ interface AdminPaymentVerificationViewProps {
 
 export function AdminPaymentVerificationView({
   submissions,
+  cashfreePayments,
+  warnings = [],
   isLoading,
   errorMessage,
   statusFilter: controlledStatusFilter,
@@ -51,6 +56,15 @@ export function AdminPaymentVerificationView({
     'all'
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const cashfreePaidRegistrationKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const payment of cashfreePayments) {
+      if (payment.status !== 'paid') continue;
+      if (payment.registrationId) keys.add(payment.registrationId);
+      if (payment.registrationCode) keys.add(payment.registrationCode);
+    }
+    return keys;
+  }, [cashfreePayments]);
 
   const typeCounts = useMemo(
     () => ({
@@ -142,6 +156,100 @@ export function AdminPaymentVerificationView({
           <span>Uploaded proofs are never auto-verified</span>
         </div>
       </div>
+
+      {warnings.map((warning) => (
+        <div
+          key={warning}
+          className="border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-4 py-3 text-xs text-[#F59E0B]"
+        >
+          {warning}
+        </div>
+      ))}
+
+      <section
+        aria-labelledby="cashfree-payments-heading"
+        className="space-y-3 border border-[#00E5FF]/20 bg-[#0B0B0D] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3
+              id="cashfree-payments-heading"
+              className="font-display text-xl font-bold text-[#EAE7E0] uppercase"
+            >
+              Cashfree Payments
+            </h3>
+            <p className="text-xs text-[#EAE7E0]/55">
+              Provider transactions · read-only · UPI review actions do not apply
+            </p>
+          </div>
+          <span className="font-mono-num text-xs text-[#00E5FF]">
+            {cashfreePayments.length} orders
+          </span>
+        </div>
+        {cashfreePayments.length === 0 ? (
+          <p className="border border-[#EAE7E0]/10 px-3 py-4 text-xs text-[#EAE7E0]/55">
+            No Cashfree checkout orders recorded.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {cashfreePayments.map((payment) => {
+              const isPaid = payment.status === 'paid';
+              const isFailed = payment.status === 'failed';
+              const badgeClass = isPaid
+                ? 'border-[#C8F36B]/40 bg-[#C8F36B]/10 text-[#C8F36B]'
+                : isFailed
+                  ? 'border-[#FF1744]/40 bg-[#FF1744]/10 text-[#FF1744]'
+                  : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]';
+              return (
+                <article
+                  key={payment.id || payment.orderId}
+                  className="grid gap-2 border border-[#EAE7E0]/10 bg-[#050505] p-3 text-xs sm:grid-cols-2 lg:grid-cols-3"
+                >
+                  <div>
+                    <span className="text-[#EAE7E0]/50">Status · </span>
+                    <span className={`border px-1.5 py-0.5 font-semibold uppercase ${badgeClass}`}>
+                      {payment.rawPaymentStatus || payment.status}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[#EAE7E0]/50">Method · </span>
+                    <span className="text-[#EAE7E0]">
+                      Cashfree{payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[#EAE7E0]/50">Amount · </span>
+                    <span className="font-mono-num text-[#EAE7E0]">
+                      {formatInr(payment.amountInr)} {payment.currency}
+                    </span>
+                  </div>
+                  <div className="break-all">
+                    <span className="text-[#EAE7E0]/50">Order ID · </span>
+                    <span className="font-mono-num text-[#00E5FF]">{payment.orderId || '—'}</span>
+                  </div>
+                  <div className="break-all">
+                    <span className="text-[#EAE7E0]/50">Payment ID · </span>
+                    <span className="font-mono-num text-[#EAE7E0]">{payment.cfPaymentId || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[#EAE7E0]/50">Time · </span>
+                    <span className="font-mono-num text-[#EAE7E0]">
+                      {formatDateTime(payment.paymentTime || payment.createdAt)}
+                    </span>
+                  </div>
+                  <div className="break-all sm:col-span-2 lg:col-span-3">
+                    <span className="text-[#EAE7E0]/50">Registration · </span>
+                    <span className="font-mono-num text-[#EAE7E0]">
+                      {payment.registrationCode || payment.registrationId || '—'}
+                    </span>
+                    <span className="ml-2 text-[#EAE7E0]/60">{payment.participantName}</span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Registration Type Filter Strip */}
       <div
@@ -252,6 +360,9 @@ export function AdminPaymentVerificationView({
           {filtered.map((sub) => {
             const statusMeta = PAYMENT_STATUS_META[sub.status];
             const entryMeta = ENTRY_TYPE_META[sub.entryType];
+            const cashfreeAlreadyPaid =
+              cashfreePaidRegistrationKeys.has(sub.registrationId) ||
+              cashfreePaidRegistrationKeys.has(sub.registrationCode);
 
             return (
               <article
@@ -345,11 +456,20 @@ export function AdminPaymentVerificationView({
                   <button
                     type="button"
                     onClick={() => onInspectSubmission(sub)}
-                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 border border-[#FF1744] bg-[#FF1744] px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54]"
+                    disabled={cashfreeAlreadyPaid}
+                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 border border-[#FF1744] bg-[#FF1744] px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54] disabled:cursor-not-allowed disabled:border-[#C8F36B]/40 disabled:bg-[#C8F36B]/10 disabled:text-[#C8F36B]"
                   >
-                    <FileSearch className="h-4 w-4" aria-hidden="true" />
+                    {cashfreeAlreadyPaid ? (
+                      <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <FileSearch className="h-4 w-4" aria-hidden="true" />
+                    )}
                     <span>
-                      {sub.status === 'pending' ? 'View Proof & Review' : 'View Proof / Update'}
+                      {cashfreeAlreadyPaid
+                        ? 'Paid with Cashfree · Review Locked'
+                        : sub.status === 'pending'
+                          ? 'View Proof & Review'
+                          : 'View Proof / Update'}
                     </span>
                   </button>
                 </div>

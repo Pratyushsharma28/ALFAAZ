@@ -27,6 +27,7 @@ import {
   BackendPaymentProofSubmissionResult,
   BackendPaymentVerificationResult,
   BackendRegistrationResult,
+  BackendCashfreeOrderResult,
   PaymentFlowStatus,
   validateAudienceRegistrationDetails,
   validatePaymentProofFile,
@@ -37,7 +38,10 @@ import {
   RegistrationApiError,
   submitAudienceRegistration,
   submitPaymentProofWithProgress,
+  createCashfreeOrder,
+  isBackendConfigured,
 } from '../services/registrationApi';
+import { openCashfreeCheckout } from '../services/cashfreeCheckout';
 
 const OFFICIAL_ALFAAZ_QR_URL =
   '/assets/aistudio/WhatsApp_Image_2026-11-27_at_16.07.15_8695a728.jpeg';
@@ -98,6 +102,10 @@ export function AudienceRegistrationModal({
   const [registrationRecord, setRegistrationRecord] = useState<BackendRegistrationResult | null>(
     null
   );
+  const [cachedCashfreeOrder, setCachedCashfreeOrder] =
+    useState<BackendCashfreeOrderResult | null>(null);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<'upi' | 'cashfree' | null>(null);
   const [proofSubmission, setProofSubmission] =
     useState<BackendPaymentProofSubmissionResult | null>(null);
   const [verificationResult, setVerificationResult] =
@@ -123,6 +131,8 @@ export function AudienceRegistrationModal({
       setFlowStatus('idle');
       setFlowError(null);
       setRegistrationRecord(null);
+      setCachedCashfreeOrder(null);
+      setSelectedPaymentMethod(null);
       setProofSubmission(null);
       setVerificationResult(null);
       idempotencyKeyRef.current = generateIdempotencyKey();
@@ -131,7 +141,11 @@ export function AudienceRegistrationModal({
   }, [isOpen]);
 
   const isBusy =
-    flowStatus === 'preparing_registration' || flowStatus === 'uploading_proof';
+    flowStatus === 'preparing_registration' ||
+    flowStatus === 'uploading_proof' ||
+    flowStatus === 'creating_order' ||
+    flowStatus === 'opening_checkout' ||
+    flowStatus === 'processing';
   const isBusyRef = useRef(isBusy);
   isBusyRef.current = isBusy;
 
@@ -185,10 +199,66 @@ export function AudienceRegistrationModal({
     const errors = validateAudienceRegistrationDetails(formData);
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
-    setFlowStatus('upi_payment');
+    setFlowStatus('payment_method');
+    setSelectedPaymentMethod(null);
     setFlowError(null);
     setPaymentFormError(null);
     setStep(2);
+  };
+
+  const handleStartCashfreePayment = async () => {
+    if (isBusy) return;
+
+    setSelectedPaymentMethod('cashfree');
+
+    if (!isBackendConfigured()) {
+      setFlowStatus('error');
+      setFlowError('Online payment is currently unavailable. Please use UPI payment instead.');
+      return;
+    }
+
+    const detailsErrors = validateAudienceRegistrationDetails(formData);
+    if (Object.keys(detailsErrors).length > 0) {
+      setFieldErrors(detailsErrors);
+      setStep(1);
+      setFlowStatus('idle');
+      return;
+    }
+
+    setFlowError(null);
+    setPaymentFormError(null);
+
+    try {
+      let registration = registrationRecord;
+
+      if (!registration) {
+        setFlowStatus('preparing_registration');
+        registration = await submitAudienceRegistration(formData, idempotencyKeyRef.current);
+        setRegistrationRecord(registration);
+      }
+
+      let cashfreeOrder = cachedCashfreeOrder;
+
+      if (!cashfreeOrder || cashfreeOrder.registrationId !== registration.registrationId) {
+        setFlowStatus('creating_order');
+        cashfreeOrder = await createCashfreeOrder({
+          registrationId: registration.registrationId,
+        });
+        setCachedCashfreeOrder(cashfreeOrder);
+      }
+
+      setFlowStatus('opening_checkout');
+      await openCashfreeCheckout(cashfreeOrder.paymentSessionId);
+    } catch (err) {
+      setFlowStatus('error');
+      setFlowError(
+        err instanceof RegistrationApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to open Cashfree checkout. Please retry or choose UPI.'
+      );
+    }
   };
 
   const handleSelectProofFile = (selectedFile: File) => {
@@ -608,7 +678,7 @@ export function AudienceRegistrationModal({
                     : 'border-[#EAE7E0]/15 bg-[#050505] text-[#EAE7E0]/60'
                 }`}
               >
-                02. Pay ₹{AUDIENCE_PASS_FEE_INR} via Official UPI &amp; Upload Proof
+                02. Choose Payment Method · ₹{AUDIENCE_PASS_FEE_INR}
               </div>
             </div>
 
@@ -773,11 +843,97 @@ export function AudienceRegistrationModal({
                       type="submit"
                       className="inline-flex min-h-[46px] cursor-pointer items-center gap-2 border border-[#00E5FF] bg-[#00E5FF] px-6 py-3 font-display text-lg font-extrabold tracking-wider text-[#050505] uppercase transition-all hover:bg-[#33ebff] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EAE7E0]"
                     >
-                      <span>Continue to UPI Payment</span>
+                      <span>Choose Payment Method</span>
                       <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                     </button>
                   </div>
                 </form>
+              ) : flowStatus === 'payment_method' ||
+                (flowStatus === 'error' && selectedPaymentMethod === 'cashfree') ? (
+                <div className="space-y-6">
+                  <div className="border border-[#EAE7E0]/15 bg-[#050505] p-4">
+                    <p className="font-mono-num text-[10px] tracking-widest text-[#00E5FF] uppercase">
+                      AUDIENCE PASS · WATCH ONLY
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-[#EAE7E0]/75">
+                        {formData.fullName} · {formData.email}
+                      </p>
+                      <p className="font-display text-3xl font-black text-[#C8F36B]">
+                        ₹{AUDIENCE_PASS_FEE_INR}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="font-mono-num text-xs tracking-wider text-[#EAE7E0]/60 uppercase">
+                    Select how you would like to pay
+                  </p>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setSelectedPaymentMethod('upi');
+                        setFlowStatus('upi_payment');
+                        setFlowError(null);
+                      }}
+                      className="group cursor-pointer border border-[#FF6D00]/50 bg-[#100A05] p-5 text-left transition-colors hover:border-[#FF6D00] hover:bg-[#1A0D04] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <p className="font-display text-xl font-black tracking-wider text-[#FF6D00] uppercase">
+                        UPI Manual Payment
+                      </p>
+                      <p className="mt-2 text-sm leading-relaxed text-[#EAE7E0]/70">
+                        Scan the official QR code, pay ₹{AUDIENCE_PASS_FEE_INR}, and submit your UTR
+                        with payment screenshot for verification.
+                      </p>
+                      <span className="mt-4 inline-flex items-center gap-2 text-xs font-bold tracking-wider text-[#FF6D00] uppercase">
+                        Pay via UPI &amp; Upload Proof
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={handleStartCashfreePayment}
+                      className="group cursor-pointer border border-[#00E5FF]/50 bg-[#05141A] p-5 text-left transition-colors hover:border-[#00E5FF] hover:bg-[#06212A] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <p className="font-display text-xl font-black tracking-wider text-[#00E5FF] uppercase">
+                        Cashfree Online
+                      </p>
+                      <p className="mt-2 text-sm leading-relaxed text-[#EAE7E0]/70">
+                        Pay securely through Cashfree checkout using supported online payment methods.
+                        Payment status is checked automatically.
+                      </p>
+                      <span className="mt-4 inline-flex items-center gap-2 text-xs font-bold tracking-wider text-[#00E5FF] uppercase">
+                        Continue to Secure Checkout
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                    </button>
+                  </div>
+
+                  {flowError && (
+                    <div className="border border-[#FF1744]/40 bg-[#14070B] p-3 text-sm text-[#FF8A9E]">
+                      {flowError}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep(1);
+                      setFlowStatus('idle');
+                      setSelectedPaymentMethod(null);
+                      setFlowError(null);
+                    }}
+                    disabled={isBusy}
+                    className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 border border-[#EAE7E0]/25 px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0]/75 uppercase hover:border-[#00E5FF] hover:text-[#00E5FF] disabled:opacity-40"
+                  >
+                    <ArrowRight className="h-4 w-4 rotate-180" aria-hidden="true" />
+                    Back to Details
+                  </button>
+                </div>
               ) : (
                 <div className="space-y-6">
                   {/* Attendee Summary Header */}

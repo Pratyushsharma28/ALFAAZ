@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AlertTriangle, CheckCircle2, FileCheck2, X, XCircle } from 'lucide-react';
 import {
+  AdminCashfreePaymentRecord,
   AdminPaymentSubmissionRecord,
   AdminRegistrationRecord,
 } from '../../types/admin';
@@ -18,6 +19,7 @@ import {
 interface AdminRegistrationDetailDrawerProps {
   registration: AdminRegistrationRecord | null;
   linkedSubmission?: AdminPaymentSubmissionRecord | null;
+  linkedCashfreePayment?: AdminCashfreePaymentRecord | null;
   ticketStatus?: AdminRegistrationTicketStatus | null;
   onClose: () => void;
   onInspectSubmission: (submission: AdminPaymentSubmissionRecord) => void;
@@ -26,6 +28,7 @@ interface AdminRegistrationDetailDrawerProps {
 export function AdminRegistrationDetailDrawer({
   registration,
   linkedSubmission,
+  linkedCashfreePayment,
   ticketStatus,
   onClose,
   onInspectSubmission,
@@ -254,6 +257,51 @@ export function AdminRegistrationDetailDrawer({
                 <h3 className="border-b border-[#EAE7E0]/10 pb-2 text-xs font-semibold tracking-wider text-[#EAE7E0]/65 uppercase">
                   Payment & Verification Record
                 </h3>
+                {linkedCashfreePayment && (
+                  <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 border border-[#00E5FF]/20 bg-[#050505] p-3 text-xs sm:grid-cols-2">
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Payment Method</dt>
+                      <dd className="mt-0.5 font-semibold text-[#00E5FF]">
+                        Cashfree
+                        {linkedCashfreePayment.paymentMethod
+                          ? ` · ${linkedCashfreePayment.paymentMethod}`
+                          : ''}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Cashfree Status</dt>
+                      <dd className="mt-0.5 font-mono-num font-semibold text-[#EAE7E0]">
+                        {linkedCashfreePayment.rawPaymentStatus || linkedCashfreePayment.status}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Order ID</dt>
+                      <dd className="mt-0.5 break-all font-mono-num text-[#EAE7E0]">
+                        {linkedCashfreePayment.orderId || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Payment ID</dt>
+                      <dd className="mt-0.5 break-all font-mono-num text-[#EAE7E0]">
+                        {linkedCashfreePayment.cfPaymentId || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Amount</dt>
+                      <dd className="mt-0.5 font-mono-num text-[#EAE7E0]">
+                        {formatInr(linkedCashfreePayment.amountInr)} {linkedCashfreePayment.currency}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Payment Time</dt>
+                      <dd className="mt-0.5 font-mono-num text-[#EAE7E0]">
+                        {formatDateTime(
+                          linkedCashfreePayment.paymentTime || linkedCashfreePayment.createdAt
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
                 <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 text-xs sm:grid-cols-2">
                   <div>
                     <dt className="text-[#EAE7E0]/55">UTR / Transaction ID</dt>
@@ -333,7 +381,11 @@ export function AdminRegistrationDetailDrawer({
 
             {/* Footer Action */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EAE7E0]/12 bg-[#050505] px-6 py-4">
-              {linkedSubmission ? (
+              {linkedCashfreePayment?.status === 'paid' ? (
+                <span className="max-w-sm text-xs font-semibold text-[#C8F36B]">
+                  Cashfree payment is confirmed. UPI proof review is locked for this registration.
+                </span>
+              ) : linkedSubmission ? (
                 <button
                   type="button"
                   onClick={() => {

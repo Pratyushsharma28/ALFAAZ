@@ -22,6 +22,7 @@ import { PaymentScreenshotUploader } from './PaymentScreenshotUploader';
 import { logUploadDiagnostic } from '../utils/uploadDiagnostics';
 import {
   BackendPaymentProofSubmissionResult,
+  BackendCashfreeOrderResult,
   BackendPaymentVerificationResult,
   BackendRazorpayOrderResult,
   BackendRegistrationResult,
@@ -40,6 +41,7 @@ import {
 } from '../types/registration';
 import {
   checkPaymentStatus,
+  createCashfreeOrder,
   createRazorpayOrder,
   isBackendConfigured,
   RegistrationApiError,
@@ -48,6 +50,7 @@ import {
   verifyRazorpayPayment,
 } from '../services/registrationApi';
 import { openRazorpayCheckout } from '../services/razorpayCheckout';
+import { openCashfreeCheckout } from '../services/cashfreeCheckout';
 
 const OFFICIAL_ALFAAZ_QR_URL =
   '/assets/aistudio/WhatsApp_Image_2026-11-27_at_16.07.15_8695a728.jpeg';
@@ -129,6 +132,10 @@ export function RegistrationModal({
   const [cachedRegistration, setCachedRegistration] =
     useState<BackendRegistrationResult | null>(null);
   const [cachedOrder, setCachedOrder] = useState<BackendRazorpayOrderResult | null>(null);
+  const [cachedCashfreeOrder, setCachedCashfreeOrder] =
+    useState<BackendCashfreeOrderResult | null>(null);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<'upi' | 'cashfree' | null>(null);
 
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -168,6 +175,8 @@ export function RegistrationModal({
         setUploadProgress(0);
         setCachedRegistration(null);
         setCachedOrder(null);
+        setCachedCashfreeOrder(null);
+        setSelectedPaymentMethod(null);
         setIdempotencyKey(generateIdempotencyKey());
       } else {
         setFormData((prev) => {
@@ -256,6 +265,8 @@ export function RegistrationModal({
   const invalidateOrderCache = useCallback(() => {
     setCachedRegistration(null);
     setCachedOrder(null);
+    setCachedCashfreeOrder(null);
+    setSelectedPaymentMethod(null);
     setProofResult(null);
     setIdempotencyKey(generateIdempotencyKey());
   }, []);
@@ -434,7 +445,7 @@ export function RegistrationModal({
     setPaymentMessage('');
     setUtrError(null);
     setProofFileError(null);
-    setPaymentStatus('upi_payment');
+    setPaymentStatus('payment_method');
   };
 
   /**
@@ -442,6 +453,67 @@ export function RegistrationModal({
    * UPI Transaction ID / UTR + payment screenshot securely to the backend.
    * Never claims upload or submission succeeded if backend fails.
    */
+  const handleProceedWithCashfree = async () => {
+    if (isBusyPaymentState) return;
+
+    if (!backendReady) {
+      setPaymentStatus('error');
+      setPaymentMessage('Online payment is currently unavailable. Please use UPI payment instead.');
+      return;
+    }
+
+    const personalErrors = validatePersonalDetailsStep(formData);
+    const perfErrors = validatePerformanceDetailsStep(formData);
+
+    if (Object.keys(personalErrors).length > 0) {
+      setErrors(personalErrors);
+      setStep(2);
+      setPaymentStatus('idle');
+      return;
+    }
+
+    if (Object.keys(perfErrors).length > 0) {
+      setErrors(perfErrors);
+      setStep(3);
+      setPaymentStatus('idle');
+      return;
+    }
+
+    setPaymentMessage('');
+
+    try {
+      let registration = cachedRegistration;
+
+      if (!registration) {
+        setPaymentStatus('preparing_registration');
+        registration = await submitRegistration(formData, idempotencyKey);
+        setCachedRegistration(registration);
+      }
+
+      let cashfreeOrder = cachedCashfreeOrder;
+
+      if (!cashfreeOrder || cashfreeOrder.registrationId !== registration.registrationId) {
+        setPaymentStatus('creating_order');
+        cashfreeOrder = await createCashfreeOrder({
+          registrationId: registration.registrationId,
+        });
+        setCachedCashfreeOrder(cashfreeOrder);
+      }
+
+      setPaymentStatus('opening_checkout');
+      await openCashfreeCheckout(cashfreeOrder.paymentSessionId);
+    } catch (err) {
+      setPaymentStatus('error');
+      setPaymentMessage(
+        err instanceof RegistrationApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to open Cashfree checkout. Please retry or choose UPI.'
+      );
+    }
+  };
+
   const handleSubmitUpiPaymentProof = async () => {
     if (isBusyPaymentState) return;
 
@@ -845,9 +917,23 @@ export function RegistrationModal({
                     setUploadProgress(0);
                   }}
                   onSubmitUpiProof={handleSubmitUpiPaymentProof}
-                  onRetry={() => {
+                  selectedPaymentMethod={selectedPaymentMethod}
+                  onChooseUpi={() => {
+                    setSelectedPaymentMethod('upi');
                     setPaymentMessage('');
                     setPaymentStatus('upi_payment');
+                  }}
+                  onStartCashfree={() => {
+                    setSelectedPaymentMethod('cashfree');
+                    void handleProceedWithCashfree();
+                  }}
+                  onRetry={() => {
+                    setPaymentMessage('');
+                    if (selectedPaymentMethod === 'cashfree') {
+                      void handleProceedWithCashfree();
+                    } else {
+                      setPaymentStatus('upi_payment');
+                    }
                   }}
                   onCheckPending={handleCheckPendingStatus}
                   onBackToReview={() => {
@@ -1588,6 +1674,9 @@ interface PaymentStatusPanelProps {
   onProofFileError: (message: string) => void;
   onProofFileRemove: () => void;
   onSubmitUpiProof: () => void;
+  selectedPaymentMethod: 'upi' | 'cashfree' | null;
+  onChooseUpi: () => void;
+  onStartCashfree: () => void;
   onRetry: () => void;
   onCheckPending: () => void;
   onBackToReview: () => void;
@@ -1623,12 +1712,74 @@ function PaymentStatusPanel({
   onProofFileError,
   onProofFileRemove,
   onSubmitUpiProof,
+  selectedPaymentMethod,
+  onChooseUpi,
+  onStartCashfree,
   onRetry,
   onCheckPending,
   onBackToReview,
   onClose,
 }: PaymentStatusPanelProps) {
   const pass = ENTRY_PASS_OPTIONS[formData.entryType];
+
+  if (status === 'payment_method') {
+    return (
+      <div className="space-y-5">
+        <div className="border border-[#EAE7E0]/15 bg-[#08080A] p-5">
+          <p className="font-mono-num text-xs font-bold tracking-widest text-[#FF1744] uppercase">
+            Payment · Secure Checkout
+          </p>
+          <h3 className="mt-2 font-display text-3xl font-black tracking-tight text-[#EAE7E0] uppercase">
+            Choose Payment Method
+          </h3>
+          <p className="mt-2 text-sm text-[#EAE7E0]/70">
+            Select how you would like to pay for your {pass.label} registration.
+          </p>
+          <div className="mt-4 flex items-center justify-between border border-[#C8F36B]/25 bg-[#050505] px-4 py-3">
+            <span className="font-mono-num text-xs text-[#EAE7E0]/65 uppercase">Amount Due</span>
+            <span className="font-display text-3xl font-black text-[#C8F36B]">{pass.priceDisplay}</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={onChooseUpi}
+            className="flex min-h-[150px] cursor-pointer flex-col justify-between border border-[#EAE7E0]/20 bg-[#08080A] p-5 text-left transition-colors hover:border-[#FF6D00]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF1744]"
+          >
+            <div>
+              <p className="font-mono-num text-xs font-bold tracking-widest text-[#FF6D00] uppercase">Manual Payment</p>
+              <h4 className="mt-2 font-display text-2xl font-black text-[#EAE7E0] uppercase">UPI QR</h4>
+              <p className="mt-2 text-sm text-[#EAE7E0]/65">Pay using any UPI app, then submit your UTR and payment screenshot.</p>
+            </div>
+            <span className="mt-4 font-mono-num text-xs font-bold tracking-wider text-[#C8F36B] uppercase">Continue with UPI →</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!backendReady}
+            onClick={onStartCashfree}
+            className="flex min-h-[150px] cursor-pointer flex-col justify-between border border-[#FF1744]/60 bg-[#12060A] p-5 text-left transition-colors hover:border-[#FF1744] hover:shadow-[0_0_24px_rgba(255,23,68,0.18)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF1744] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <div>
+              <p className="font-mono-num text-xs font-bold tracking-widest text-[#C8F36B] uppercase">Online Checkout</p>
+              <h4 className="mt-2 font-display text-2xl font-black text-[#EAE7E0] uppercase">Cashfree</h4>
+              <p className="mt-2 text-sm text-[#EAE7E0]/65">Complete payment through the secure online checkout and automatic verification.</p>
+            </div>
+            <span className="mt-4 font-mono-num text-xs font-bold tracking-wider text-[#FF1744] uppercase">
+              {backendReady ? 'Continue with Cashfree →' : 'Online checkout unavailable'}
+            </span>
+          </button>
+        </div>
+
+        {!backendReady && (
+          <p className="border border-[#FF1744]/30 bg-[#110609] p-3 text-xs leading-relaxed text-[#EAE7E0]/70">
+            Cashfree online checkout is not currently configured. Please use the UPI QR option.
+          </p>
+        )}
+      </div>
+    );
+  }
 
   if (
     status === 'upi_payment' ||
@@ -1897,16 +2048,16 @@ function PaymentStatusPanel({
   if (status === 'creating_order' || status === 'opening_checkout' || status === 'processing') {
     const statusHeadline =
       status === 'creating_order'
-        ? 'Creating Razorpay Order'
+        ? 'Creating Cashfree Order'
         : status === 'opening_checkout'
-          ? 'Opening Razorpay Checkout'
+          ? 'Opening Cashfree Checkout'
           : 'Checking Verification Status';
 
     const statusDescription =
       status === 'creating_order'
-        ? 'Generating a secure Razorpay order ID from the backend...'
+        ? 'Generating a secure Cashfree order from the backend...'
         : status === 'opening_checkout'
-          ? 'Launching official Razorpay Checkout. Complete your payment in the popup window...'
+          ? 'Launching Cashfree Checkout. Complete your payment in the checkout window...'
           : message || 'Checking payment verification status with the backend...';
 
     return (
@@ -2162,7 +2313,7 @@ function PaymentStatusPanel({
             className="neon-cta-breathe inline-flex min-h-[44px] cursor-pointer items-center gap-2 border border-[#FF1744] bg-[#FF1744] px-6 py-2.5 font-display text-lg font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54]"
           >
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            <span>Retry Payment</span>
+            <span>{selectedPaymentMethod === 'cashfree' ? 'Retry Cashfree Payment' : 'Retry UPI Payment'}</span>
           </button>
 
           <button

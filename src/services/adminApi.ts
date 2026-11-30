@@ -2,6 +2,7 @@ import { User } from '@supabase/supabase-js';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import {
   AdminAnalyticsSummary,
+  AdminCashfreePaymentRecord,
   AdminDashboardPayload,
   AdminDashboardStats,
   AdminPaymentSubmissionRecord,
@@ -12,6 +13,10 @@ import {
   RegistrationTimeBucket,
   TierBreakdownItem,
 } from '../types/admin';
+import {
+  buildVerifiedPaymentByRegistration,
+  normalizeCashfreePaymentStatus,
+} from './adminSelectors';
 export { selectScopedSectionData } from './adminSelectors';
 import {
   AUDIENCE_PASS_FEE_INR,
@@ -27,7 +32,14 @@ export type AdminApiErrorCode =
   | 'ACCESS_DENIED'
   | 'RLS_FORBIDDEN'
   | 'QUERY_ERROR'
-  | 'STORAGE_ERROR';
+  | 'STORAGE_ERROR'
+  | 'ALREADY_VERIFIED';
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+}
 
 export class AdminApiError extends Error {
   readonly code: AdminApiErrorCode;
@@ -352,6 +364,92 @@ export async function signOutAdminSession(): Promise<void> {
 }
 
 const SUPABASE_PAGE_SIZE = 1000;
+const CASHFREE_API_PAGE_SIZE = 500;
+
+async function getAdminApiToken(): Promise<string> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data.session?.access_token) {
+    throw new AdminApiError('Admin authentication required.', 'UNAUTHENTICATED');
+  }
+  return data.session.access_token;
+}
+
+async function requestCashfreeAdminApi<T>(path: string): Promise<T> {
+  const token = await getAdminApiToken();
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+    });
+  } catch {
+    throw new AdminApiError(
+      'Unable to reach the Cashfree admin service.',
+      'QUERY_ERROR'
+    );
+  }
+
+  let body: Record<string, unknown> | null = null;
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const message =
+      typeof body?.message === 'string'
+        ? body.message
+        : `Unable to load Cashfree data (${response.status}).`;
+    if (response.status === 401) {
+      throw new AdminApiError(message, 'UNAUTHENTICATED');
+    }
+    if (response.status === 403) {
+      throw new AdminApiError(message, 'ACCESS_DENIED');
+    }
+    throw new AdminApiError(message, 'QUERY_ERROR');
+  }
+  if (!body) {
+    throw new AdminApiError('The Cashfree admin service returned an invalid response.', 'QUERY_ERROR');
+  }
+  return body as T;
+}
+
+async function fetchCashfreeAdminPayments(): Promise<Record<string, unknown>[]> {
+  const allRecords: Record<string, unknown>[] = [];
+  let offset = 0;
+  while (true) {
+    const query = new URLSearchParams({
+      offset: String(offset),
+      limit: String(CASHFREE_API_PAGE_SIZE),
+    });
+    const page = await requestCashfreeAdminApi<{
+      records?: Record<string, unknown>[];
+      hasMore?: boolean;
+      nextOffset?: number | null;
+    }>(`/api/admin/cashfree-payments?${query.toString()}`);
+    const records = Array.isArray(page.records) ? page.records : [];
+    allRecords.push(...records);
+    if (!page.hasMore) return allRecords;
+    if (!Number.isSafeInteger(page.nextOffset) || Number(page.nextOffset) <= offset) {
+      throw new AdminApiError('Cashfree payment pagination returned an invalid cursor.', 'QUERY_ERROR');
+    }
+    offset = Number(page.nextOffset);
+  }
+}
+
+export async function hasSuccessfulCashfreePayment(registrationId: string): Promise<boolean> {
+  if (!registrationId.trim()) return false;
+  const query = new URLSearchParams({ registrationId: registrationId.trim() });
+  const result = await requestCashfreeAdminApi<{ paid?: boolean }>(
+    `/api/admin/cashfree-payments?${query.toString()}`
+  );
+  return result.paid === true;
+}
 
 async function selectAllTableRows(
   table: 'registrations' | 'payment_submissions'
@@ -416,6 +514,13 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
   ]);
 
   const warnings: string[] = [];
+  let rawCashfreeOrders: Record<string, unknown>[] = [];
+  try {
+    rawCashfreeOrders = await fetchCashfreeAdminPayments();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Cashfree payment records are unavailable.';
+    warnings.push(`Cashfree payment records could not be loaded. ${detail}`);
+  }
 
   // Index registrations by both id and registration_code for joining with payment_submissions
   const regById = new Map<string, Record<string, unknown>>();
@@ -425,6 +530,48 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     const code = pickString(row, ['registration_code', 'reference_id', 'code']);
     if (id) regById.set(id, row);
     if (code) regByCode.set(code, row);
+  }
+
+  const normalizedCashfreePayments: AdminCashfreePaymentRecord[] = rawCashfreeOrders.map((row) => {
+    const registrationId = pickString(row, ['registration_id']);
+    const linkedReg = registrationId ? regById.get(registrationId) : undefined;
+    const registrationCode = pickString(
+      linkedReg ?? row,
+      ['registration_code', 'reference_id', 'code'],
+      registrationId
+    );
+    const rawPaymentStatus = pickString(row, ['payment_status'], 'PENDING').toUpperCase();
+    const rawOrderStatus = pickString(row, ['order_status'], '').toUpperCase();
+    const status = normalizeCashfreePaymentStatus(rawPaymentStatus, rawOrderStatus);
+
+    return {
+      id: pickString(row, ['id', 'order_id']),
+      registrationId,
+      registrationCode,
+      registrationType: linkedReg
+        ? resolveRegistrationType(linkedReg)
+        : resolveRegistrationType(row),
+      participantName: pickString(linkedReg ?? row, ['full_name', 'participant_name', 'name'], 'Unknown'),
+      orderId: pickString(row, ['order_id']),
+      cfOrderId: pickString(row, ['cf_order_id']),
+      cfPaymentId: pickString(row, ['cf_payment_id']),
+      paymentMethod: pickString(row, ['payment_method']),
+      amountInr: pickNumber(row, ['amount_inr']) ?? 0,
+      currency: pickString(row, ['currency'], 'INR'),
+      orderStatus: rawOrderStatus,
+      rawPaymentStatus,
+      status,
+      createdAt: pickString(row, ['created_at', 'updated_at']),
+      paymentTime: pickString(row, ['payment_time']),
+      raw: row,
+    };
+  });
+
+  const paidCashfreeByRegistration = new Map<string, AdminCashfreePaymentRecord>();
+  for (const payment of normalizedCashfreePayments) {
+    if (payment.status === 'paid' && payment.registrationId && !paidCashfreeByRegistration.has(payment.registrationId)) {
+      paidCashfreeByRegistration.set(payment.registrationId, payment);
+    }
   }
 
   // Normalize payment_submissions
@@ -551,6 +698,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     const id = pickString(row, ['id', 'registration_id']);
     const registrationCode = pickString(row, ['registration_code', 'reference_id', 'code'], id);
     const latestSub = latestSubByRegId.get(id) ?? latestSubByRegId.get(registrationCode);
+    const paidCashfree = paidCashfreeByRegistration.get(id);
 
     const registrationType = resolveRegistrationType(
       row,
@@ -588,8 +736,9 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
 
     // Reconcile status: if registration has no status or is still default 'pending'
     // while its latest payment submission has been explicitly verified or rejected, reflect the submission decision.
-    const effectiveRawStatus =
-      !ownRawStatus || (ownNormalizedStatus === 'pending' && latestSub && latestSub.status !== 'pending')
+    const effectiveRawStatus = paidCashfree
+      ? 'PAID'
+      : !ownRawStatus || (ownNormalizedStatus === 'pending' && latestSub && latestSub.status !== 'pending')
         ? latestSub?.rawStatus ?? ownRawStatus ?? 'pending'
         : ownRawStatus;
 
@@ -638,6 +787,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
       createdAt: pickString(row, ['created_at', 'registered_at', 'registration_date']),
       paymentStatus: normalizePaymentStatus(effectiveRawStatus),
       rawPaymentStatus: effectiveRawStatus,
+      paymentMethod: paidCashfree ? 'Cashfree' : latestSub?.status === 'verified' ? 'UPI' : undefined,
       utr: pickString(
         row,
         ['utr', 'transaction_id', 'utr_number', 'upi_ref'],
@@ -653,6 +803,8 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
       verifiedBy:
         pickOptionalString(row, ['verified_by', 'reviewed_by']) ?? latestSub?.verifiedBy,
       latestSubmissionId: latestSub?.id,
+      cashfreeOrderId: paidCashfree?.orderId,
+      cashfreePaymentId: paidCashfree?.cfPaymentId,
       proofPath:
         pickOptionalString(row, ['proof_storage_path', 'proof_path', 'storage_path', 'file_path']) ??
         latestSub?.proofPath,
@@ -673,37 +825,11 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
 
   // Deduplicated verified revenue calculation (prevents double-counting across
   // multiple payment_submissions for the same registration or across both tables).
-  const verifiedPaymentByRegKey = new Map<
-    string,
-    { amountInr: number; entryType: EntryPassTierId; registrationType: RegistrationType }
-  >();
-
-  for (const sub of normalizedSubmissions) {
-    if (sub.status !== 'verified') continue;
-    const dedupKey = sub.registrationId || sub.registrationCode || `sub:${sub.id}`;
-    if (!verifiedPaymentByRegKey.has(dedupKey)) {
-      verifiedPaymentByRegKey.set(dedupKey, {
-        amountInr: Number.isFinite(sub.amountInr) ? sub.amountInr : 0,
-        entryType: sub.entryType,
-        registrationType: sub.registrationType,
-      });
-    }
-  }
-
-  for (const reg of normalizedRegistrations) {
-    if (reg.paymentStatus !== 'verified') continue;
-    const alreadyCounted =
-      (reg.id && verifiedPaymentByRegKey.has(reg.id)) ||
-      (reg.registrationCode && verifiedPaymentByRegKey.has(reg.registrationCode));
-    if (!alreadyCounted) {
-      const dedupKey = reg.id || reg.registrationCode;
-      verifiedPaymentByRegKey.set(dedupKey, {
-        amountInr: Number.isFinite(reg.amountInr) ? reg.amountInr : 0,
-        entryType: reg.entryType,
-        registrationType: reg.registrationType,
-      });
-    }
-  }
+  const verifiedPaymentByRegKey = buildVerifiedPaymentByRegistration(
+    normalizedRegistrations,
+    normalizedSubmissions,
+    normalizedCashfreePayments
+  );
 
   let totalVerifiedAmountInr = 0;
   let participantVerifiedAmountInr = 0;
@@ -760,9 +886,9 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     individualCount: participantRegs.filter((r) => r.entryType === 'individual').length,
     coupleCount: participantRegs.filter((r) => r.entryType === 'couple').length,
     groupCount: participantRegs.filter((r) => r.entryType === 'group').length,
-    pendingCount: totalSubmissionCount > 0 ? pendingSubmissionCount : pendingRegCount,
-    verifiedCount: totalSubmissionCount > 0 ? verifiedSubmissionCount : verifiedRegCount,
-    rejectedCount: totalSubmissionCount > 0 ? rejectedSubmissionCount : rejectedRegCount,
+    pendingCount: pendingRegCount,
+    verifiedCount: verifiedRegCount,
+    rejectedCount: rejectedRegCount,
     totalVerifiedAmountInr,
     pendingSubmissionCount,
     verifiedSubmissionCount,
@@ -770,8 +896,8 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     totalSubmissionCount,
     verifiedUniqueRegistrationCount: verifiedPaymentByRegKey.size,
     verificationRatePercent:
-      totalSubmissionCount > 0
-        ? Math.round((verifiedSubmissionCount / totalSubmissionCount) * 100)
+      normalizedRegistrations.length > 0
+        ? Math.round((verifiedRegCount / normalizedRegistrations.length) * 100)
         : null,
   };
 
@@ -783,6 +909,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
   return {
     registrations: normalizedRegistrations,
     submissions: normalizedSubmissions,
+    cashfreePayments: normalizedCashfreePayments,
     stats,
     analytics,
     warnings,
@@ -1062,6 +1189,15 @@ export async function updatePaymentVerificationStatus({
   const supabase = getSupabaseClient();
   const nowIso = new Date().toISOString();
   const trimmedRemarks = remarks.trim();
+
+  if (submission.registrationId) {
+    if (await hasSuccessfulCashfreePayment(submission.registrationId)) {
+      throw new AdminApiError(
+        'Cashfree already confirmed this registration. Its UPI proof cannot be approved or rejected.',
+        'ALREADY_VERIFIED'
+      );
+    }
+  }
 
   const statusCol =
     detectExistingColumn(submission.raw, ['verification_status', 'status', 'payment_status']) ??

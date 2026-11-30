@@ -6,13 +6,13 @@ import {
   readJsonBody,
   sendErrorResponse,
   sendJson,
-} from '../_lib/httpUtils.js';
-import { enforceRateLimit, getClientIp } from '../_lib/rateLimit.js';
-import { requireAuthorizedAdmin } from '../_lib/staffAuth.js';
+} from '../../../api/_lib/httpUtils.js';
+import { enforceRateLimit, getClientIp } from '../../../api/_lib/rateLimit.js';
+import { requireAuthorizedAdmin } from '../../../api/_lib/staffAuth.js';
 import {
   getAdminCheckinReport,
   reverseTicketCheckin,
-} from '../_lib/staffCheckinService.js';
+} from '../../../api/_lib/staffCheckinService.js';
 
 export default async function handler(
   req: NodeHttpRequest,

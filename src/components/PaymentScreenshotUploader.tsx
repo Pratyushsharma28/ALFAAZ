@@ -210,7 +210,7 @@ export function PaymentScreenshotUploader({
 
     setIsInspecting(false);
 
-    if (!result.ok) {
+    if (result.ok === false) {
       logUploadDiagnostic('validation_result', {
         source,
         fileName: candidate.name || '(unnamed)',
