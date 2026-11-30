@@ -466,7 +466,7 @@ before(async () => {
       path.join(WORKSPACE_ROOT, 'api/tickets/verify.ts'),
       path.join(WORKSPACE_ROOT, 'api/staff/session.ts'),
       path.join(WORKSPACE_ROOT, 'api/staff/checkin.ts'),
-      path.join(WORKSPACE_ROOT, 'api/admin/checkins.ts'),
+      path.join(WORKSPACE_ROOT, 'server/api-handlers/admin/checkins.ts'),
     ],
     { cwd: WORKSPACE_ROOT, stdio: 'pipe' }
   );
@@ -493,7 +493,7 @@ before(async () => {
     verifyPublic: (await importCompiled('api/tickets/verify.js')).default,
     staffSession: (await importCompiled('api/staff/session.js')).default,
     staffCheckin: (await importCompiled('api/staff/checkin.js')).default,
-    adminCheckins: (await importCompiled('api/admin/checkins.js')).default,
+    adminCheckins: (await importCompiled('server/api-handlers/admin/checkins.js')).default,
   };
 });
 
@@ -1122,6 +1122,14 @@ test('8. Admin scoped section selector strictly partitions PARTICIPANT vs AUDIEN
           amountInr: 59,
           paymentStatus: 'pending',
         },
+        {
+          id: 'reg-a3',
+          registrationCode: 'ALF-A3',
+          registrationType: 'AUDIENCE',
+          entryType: 'individual',
+          amountInr: 59,
+          paymentStatus: 'verified',
+        },
       ],
       submissions: [
         {
@@ -1152,6 +1160,12 @@ test('8. Admin scoped section selector strictly partitions PARTICIPANT vs AUDIEN
           status: 'verified',
         },
       ],
+      cashfreePayments: [
+        { id: 'cf-p1', registrationId: 'reg-p1', registrationCode: 'ALF-P1', registrationType: 'PARTICIPANT', amountInr: 99, status: 'paid' },
+        { id: 'cf-p2', registrationId: 'reg-p2', registrationCode: 'ALF-P2', registrationType: 'PARTICIPANT', amountInr: 199, status: 'pending' },
+        { id: 'cf-a2', registrationId: 'reg-a2', registrationCode: 'ALF-A2', registrationType: 'AUDIENCE', amountInr: 59, status: 'failed' },
+        { id: 'cf-a3', registrationId: 'reg-a3', registrationCode: 'ALF-A3', registrationType: 'AUDIENCE', amountInr: 59, status: 'paid' },
+      ],
     };
 
     const participantSection = selectors.selectScopedSectionData(mockPayload, 'PARTICIPANT');
@@ -1166,14 +1180,18 @@ test('8. Admin scoped section selector strictly partitions PARTICIPANT vs AUDIEN
     assert.equal(participantSection.stats.groupCount, 1);
 
     const audienceSection = selectors.selectScopedSectionData(mockPayload, 'AUDIENCE');
-    assert.equal(audienceSection.registrations.length, 2);
+    assert.equal(audienceSection.registrations.length, 3);
     assert.ok(audienceSection.registrations.every((r) => r.registrationType === 'AUDIENCE'));
     assert.ok(audienceSection.submissions.every((s) => s.registrationType === 'AUDIENCE'));
-    assert.equal(audienceSection.stats.totalCount, 2);
-    assert.equal(audienceSection.stats.verifiedCount, 1);
+    assert.equal(audienceSection.stats.totalCount, 3);
+    assert.equal(audienceSection.stats.verifiedCount, 2);
     assert.equal(audienceSection.stats.pendingCount, 1);
-    assert.equal(audienceSection.stats.verifiedRevenueInr, 59);
+    assert.equal(audienceSection.cashfreePayments.length, 2);
+    assert.equal(audienceSection.stats.verifiedRevenueInr, 118);
     assert.equal(audienceSection.stats.individualCount, 0);
+    assert.equal(selectors.normalizeCashfreePaymentStatus('PENDING'), 'pending');
+    assert.equal(selectors.normalizeCashfreePaymentStatus('FAILED'), 'failed');
+    assert.equal(selectors.normalizeCashfreePaymentStatus('PAID'), 'paid');
   } finally {
     rmSync(adminApiOut, { recursive: true, force: true });
   }
@@ -1653,6 +1671,87 @@ test('10. Mobile screenshot validation & upload supports JPG/PNG/WEBP/extensionl
   } finally {
     rmSync(diagOut, { recursive: true, force: true });
   }
+});
+
+test('11. Cashfree PAID blocks new UPI proof and resubmission while allowing the verified participant ticket', async () => {
+  const created = await callApiOverHttp(handlers.registrations, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      registrationType: 'PARTICIPANT',
+      entryType: 'individual',
+      expectedFeeInr: 99,
+      fullName: 'Cashfree Test Participant',
+      email: PARTICIPANT_USER.email,
+      mobileNumber: '9876543210',
+      collegeName: 'Test College',
+      city: 'Bengaluru',
+      categories: ['Poetry'],
+      teamOrIndividualName: 'Cashfree Test Participant',
+      participantCount: 1,
+      participantNames: 'Cashfree Test Participant',
+      teamLeaderName: 'Cashfree Test Participant',
+      emergencyContactNumber: '9876543211',
+      idempotencyKey: 'cashfree-paid-ticket-test',
+    }),
+  });
+  assert.equal(created.status, 201);
+  const registrationId = created.json.registrationId;
+  db.cashfree_orders.push({
+    id: 'cashfree-paid-row-test',
+    registration_id: registrationId,
+    order_id: 'alfaaz_test_paid_order',
+    cf_order_id: 'cf-test-order',
+    amount_inr: 99,
+    currency: 'INR',
+    order_status: 'PAID',
+    payment_status: 'PAID',
+    cf_payment_id: 'cf-test-payment',
+    payment_method: 'upi',
+    payment_time: '2026-11-29T10:00:00.000Z',
+  });
+
+  const proof = new FormData();
+  proof.set('registrationId', registrationId);
+  proof.set('registrationType', 'PARTICIPANT');
+  proof.set('expectedFeeInr', '99');
+  proof.set('utr', 'CFPAIDUTR1234');
+  proof.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'upi-proof.png');
+  const proofResult = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: proof });
+  assert.equal(proofResult.status, 409);
+  assert.equal(proofResult.json.error, 'ALREADY_VERIFIED');
+  assert.equal(db.payment_submissions.some((row) => row.registration_id === registrationId), false);
+
+  const resubmit = new FormData();
+  resubmit.set('registrationId', registrationId);
+  resubmit.set('utr', 'CFPAIDUTR5678');
+  resubmit.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'upi-proof.png');
+  const resubmitResult = await callApiOverHttp(handlers.participantResubmit, {
+    method: 'POST',
+    headers: { authorization: 'Bearer token-participant' },
+    body: resubmit,
+  });
+  assert.equal(resubmitResult.status, 409);
+  assert.equal(resubmitResult.json.error, 'ALREADY_VERIFIED');
+
+  const portal = await callApiOverHttp(handlers.participantRegs, {
+    method: 'GET',
+    headers: { authorization: 'Bearer token-participant' },
+  });
+  const item = portal.json.registrations.find((row) => row.registrationId === registrationId);
+  assert.ok(item);
+  assert.equal(item.paymentStatus, 'verified');
+  assert.equal(item.amountPaidInr, 99);
+  assert.ok(item.ticket?.ticketId);
+
+  const ticket = await callApiOverHttp(handlers.participantTicket, {
+    method: 'GET',
+    url: `/api/participant/ticket?registrationId=${encodeURIComponent(registrationId)}`,
+    headers: { authorization: 'Bearer token-participant' },
+  });
+  assert.equal(ticket.status, 200);
+  assert.equal(ticket.headers['content-type'], 'application/pdf');
+  assert.equal(ticket.buffer.subarray(0, 5).toString('utf8'), '%PDF-');
 });
 
 

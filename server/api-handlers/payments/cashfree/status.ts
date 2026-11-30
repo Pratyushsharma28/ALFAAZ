@@ -6,9 +6,9 @@ import {
   type NodeHttpResponse,
   sendErrorResponse,
   sendJson,
-} from '../../_lib/httpUtils.js';
+} from '../../../../api/_lib/httpUtils.js';
 
-import { getSupabaseAdminClient } from '../../_lib/supabaseAdmin.js';
+import { getSupabaseAdminClient } from '../../../../api/_lib/supabaseAdmin.js';
 
 const CASHFREE_BASE_URL = 'https://' + 'sandbox.cashfree.com/pg';
 const CASHFREE_API_VERSION = '2026-01-01';

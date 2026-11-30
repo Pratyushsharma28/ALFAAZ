@@ -853,6 +853,8 @@ export async function submitManualUpiPaymentProof(params: {
     regRowPrimaryId
   );
 
+  await assertNoSuccessfulCashfreePayment(supabase, regRowPrimaryId);
+
   // Authoritative server-side pass fee derived strictly from saved registration_type + tier
   const savedEntryType = normalizeEntryType(
     pickString(registrationRow, ['entry_type', 'participation_type', 'pass_type'], entryType)
@@ -1122,6 +1124,36 @@ export async function submitManualUpiPaymentProof(params: {
     message:
       'Your registration, UTR, and payment proof have been saved with Pending Verification status. An ALFAAZ organizer will verify your payment from the admin dashboard.',
   };
+}
+
+export async function assertNoSuccessfulCashfreePayment(
+  supabase: SupabaseClient,
+  registrationId: string
+): Promise<void> {
+  const result = await supabase
+    .from('cashfree_orders')
+    .select('id')
+    .eq('registration_id', registrationId)
+    .eq('payment_status', 'PAID')
+    .limit(1)
+    .maybeSingle();
+
+  // Keep UPI-only environments working when the optional Cashfree table is not installed.
+  if (result.error?.code === '42P01' || result.error?.code === 'PGRST205') return;
+  if (result.error) {
+    throw new ApiHttpError(
+      503,
+      'Unable to confirm whether this registration already has a Cashfree payment. Please try again shortly.',
+      'PAYMENT_STATUS_UNAVAILABLE'
+    );
+  }
+  if (result.data) {
+    throw new ApiHttpError(
+      409,
+      'Cashfree has already confirmed payment for this registration. UPI proof cannot be submitted as a second payment.',
+      'ALREADY_VERIFIED'
+    );
+  }
 }
 
 export async function getRegistrationPaymentStatus(

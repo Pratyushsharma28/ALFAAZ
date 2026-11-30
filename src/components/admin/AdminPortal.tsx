@@ -28,6 +28,7 @@ import {
 import { fetchAdminCheckinReport } from '../../services/staffApi';
 import {
   AdminDashboardPayload,
+  AdminCashfreePaymentRecord,
   AdminPaymentSubmissionRecord,
   AdminRegistrationRecord,
   AdminUserRecord,
@@ -240,6 +241,11 @@ export default function AdminPortal() {
         { event: '*', schema: 'public', table: 'payment_submissions' },
         scheduleRealtimeRefresh
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'cashfree_orders' },
+        scheduleRealtimeRefresh
+      )
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           setRealtimeStatus('subscribed');
@@ -307,6 +313,19 @@ export default function AdminPortal() {
     }
     return map;
   }, [dashboardData?.submissions]);
+
+  const cashfreePaymentsByRegId = useMemo(() => {
+    const map = new Map<string, AdminCashfreePaymentRecord>();
+    for (const payment of dashboardData?.cashfreePayments ?? []) {
+      if (payment.registrationId && !map.has(payment.registrationId)) {
+        map.set(payment.registrationId, payment);
+      }
+      if (payment.registrationCode && !map.has(payment.registrationCode)) {
+        map.set(payment.registrationCode, payment);
+      }
+    }
+    return map;
+  }, [dashboardData?.cashfreePayments]);
 
   const ticketStatusByRegId = useMemo(() => {
     const map = new Map<string, AdminRegistrationTicketStatus>();
@@ -800,6 +819,8 @@ export default function AdminPortal() {
           {activeTab === 'verification' && (
             <AdminPaymentVerificationView
               submissions={dashboardData?.submissions ?? []}
+              cashfreePayments={dashboardData?.cashfreePayments ?? []}
+              warnings={dashboardData?.warnings ?? []}
               isLoading={isLoadingData}
               errorMessage={dataError}
               statusFilter={verificationStatusFilter}
@@ -824,6 +845,13 @@ export default function AdminPortal() {
           selectedRegistration
             ? submissionsByRegId.get(selectedRegistration.id) ??
               submissionsByRegId.get(selectedRegistration.registrationCode) ??
+              null
+            : null
+        }
+        linkedCashfreePayment={
+          selectedRegistration
+            ? cashfreePaymentsByRegId.get(selectedRegistration.id) ??
+              cashfreePaymentsByRegId.get(selectedRegistration.registrationCode) ??
               null
             : null
         }

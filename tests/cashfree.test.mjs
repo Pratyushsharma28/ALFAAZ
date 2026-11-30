@@ -142,7 +142,7 @@ before(async () => {
     '--skipLibCheck',
     '--strict',
     '--outDir', tempDir,
-    path.join(ROOT, 'api/payments/cashfree/status.ts'),
+    path.join(ROOT, 'server/api-handlers/payments/cashfree/status.ts'),
   ], { cwd: ROOT, stdio: 'pipe' });
 
   process.env.SUPABASE_URL = SUPABASE_URL;
@@ -154,7 +154,7 @@ before(async () => {
   globalThis.fetch = mockedFetch;
 
   const module = await import(
-    pathToFileURL(path.join(tempDir, 'api/payments/cashfree/status.js')).href
+    pathToFileURL(path.join(tempDir, 'server/api-handlers/payments/cashfree/status.js')).href
   );
   handler = module.default;
 });

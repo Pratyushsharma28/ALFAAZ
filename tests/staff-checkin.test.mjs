@@ -530,8 +530,8 @@ before(async () => {
       path.join(WORKSPACE_ROOT, 'api/tickets/verify.ts'),
       path.join(WORKSPACE_ROOT, 'api/staff/session.ts'),
       path.join(WORKSPACE_ROOT, 'api/staff/checkin.ts'),
-      path.join(WORKSPACE_ROOT, 'api/admin/staff.ts'),
-      path.join(WORKSPACE_ROOT, 'api/admin/checkins.ts'),
+      path.join(WORKSPACE_ROOT, 'server/api-handlers/admin/staff.ts'),
+      path.join(WORKSPACE_ROOT, 'server/api-handlers/admin/checkins.ts'),
     ],
     { cwd: WORKSPACE_ROOT, stdio: 'pipe' }
   );
@@ -554,8 +554,8 @@ before(async () => {
     verifyPublic: (await importCompiled('api/tickets/verify.js')).default,
     staffSession: (await importCompiled('api/staff/session.js')).default,
     staffCheckin: (await importCompiled('api/staff/checkin.js')).default,
-    adminStaff: (await importCompiled('api/admin/staff.js')).default,
-    adminCheckins: (await importCompiled('api/admin/checkins.js')).default,
+    adminStaff: (await importCompiled('server/api-handlers/admin/staff.js')).default,
+    adminCheckins: (await importCompiled('server/api-handlers/admin/checkins.js')).default,
   };
 });
 

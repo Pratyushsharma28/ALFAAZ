@@ -1,4 +1,6 @@
 import {
+  AdminCashfreePaymentRecord,
+  AdminCashfreePaymentStatus,
   AdminDashboardPayload,
   AdminPaymentSubmissionRecord,
   AdminScopedSectionData,
@@ -8,6 +10,92 @@ import type {
   AdminCheckInReportPayload,
   AdminScopedCheckinWorkspaceData,
 } from '../types/staff';
+
+type VerifiedRevenueEntry = {
+  amountInr: number;
+  entryType: AdminDashboardPayload['registrations'][number]['entryType'];
+  registrationType: RegistrationType;
+};
+
+export function normalizeCashfreePaymentStatus(
+  paymentStatus: string,
+  orderStatus = ''
+): AdminCashfreePaymentStatus {
+  const payment = paymentStatus.trim().toUpperCase();
+  const order = orderStatus.trim().toUpperCase();
+  if (payment === 'PAID') return 'paid';
+  if (
+    ['FAILED', 'EXPIRED', 'CANCELLED', 'CANCELED', 'USER_DROPPED'].includes(payment) ||
+    ['EXPIRED', 'CANCELLED', 'CANCELED', 'USER_DROPPED'].includes(order)
+  ) {
+    return 'failed';
+  }
+  return 'pending';
+}
+
+/** One confirmed payment per registration, with Cashfree as the authoritative source if present. */
+export function buildVerifiedPaymentByRegistration(
+  registrations: AdminDashboardPayload['registrations'],
+  submissions: AdminPaymentSubmissionRecord[],
+  cashfreePayments: AdminCashfreePaymentRecord[]
+): Map<string, VerifiedRevenueEntry> {
+  const byCode = new Map<string, string>();
+  for (const registration of registrations) {
+    if (registration.id && registration.registrationCode) {
+      byCode.set(registration.registrationCode, registration.id);
+    }
+  }
+  const keyFor = (id: string, code: string, fallback: string) =>
+    id || byCode.get(code) || code || fallback;
+  const verified = new Map<string, VerifiedRevenueEntry>();
+
+  // Prefer the confirmed provider transaction over UPI or denormalized status fields.
+  for (const payment of cashfreePayments) {
+    if (payment.status !== 'paid') continue;
+    const key = keyFor(
+      payment.registrationId,
+      payment.registrationCode,
+      `cashfree:${payment.id}`
+    );
+    const registration = registrations.find((reg) => reg.id === key || reg.registrationCode === key);
+    if (!verified.has(key)) {
+      verified.set(key, {
+        amountInr: Number.isFinite(payment.amountInr) ? payment.amountInr : 0,
+        entryType: registration?.entryType ?? 'individual',
+        registrationType: payment.registrationType,
+      });
+    }
+  }
+
+  for (const submission of submissions) {
+    if (submission.status !== 'verified') continue;
+    const key = keyFor(
+      submission.registrationId,
+      submission.registrationCode,
+      `upi:${submission.id}`
+    );
+    if (!verified.has(key)) {
+      verified.set(key, {
+        amountInr: Number.isFinite(submission.amountInr) ? submission.amountInr : 0,
+        entryType: submission.entryType,
+        registrationType: submission.registrationType,
+      });
+    }
+  }
+
+  for (const registration of registrations) {
+    if (registration.paymentStatus !== 'verified') continue;
+    const key = registration.id || registration.registrationCode;
+    if (key && !verified.has(key)) {
+      verified.set(key, {
+        amountInr: Number.isFinite(registration.amountInr) ? registration.amountInr : 0,
+        entryType: registration.entryType,
+        registrationType: registration.registrationType,
+      });
+    }
+  }
+  return verified;
+}
 
 /**
  * Strictly partitions registrations and payment submissions by persistent
@@ -23,6 +111,9 @@ export function selectScopedSectionData(
   const submissions = (payload?.submissions ?? []).filter(
     (s) => s.registrationType === registrationType
   );
+  const cashfreePayments = (payload?.cashfreePayments ?? []).filter(
+    (payment) => payment.registrationType === registrationType
+  );
 
   const submissionsByRegId = new Map<string, AdminPaymentSubmissionRecord>();
   for (const sub of submissions) {
@@ -34,36 +125,21 @@ export function selectScopedSectionData(
     }
   }
 
-  const verifiedByKey = new Map<string, number>();
-  for (const sub of submissions) {
-    if (sub.status !== 'verified') continue;
-    const key = sub.registrationId || sub.registrationCode || `sub:${sub.id}`;
-    if (!verifiedByKey.has(key)) {
-      verifiedByKey.set(key, Number.isFinite(sub.amountInr) ? sub.amountInr : 0);
-    }
-  }
-  for (const reg of registrations) {
-    if (reg.paymentStatus !== 'verified') continue;
-    const already =
-      (reg.id && verifiedByKey.has(reg.id)) ||
-      (reg.registrationCode && verifiedByKey.has(reg.registrationCode));
-    if (!already) {
-      verifiedByKey.set(
-        reg.id || reg.registrationCode,
-        Number.isFinite(reg.amountInr) ? reg.amountInr : 0
-      );
-    }
-  }
-
+  const verifiedByKey = buildVerifiedPaymentByRegistration(
+    registrations,
+    submissions,
+    cashfreePayments
+  );
   let verifiedRevenueInr = 0;
-  for (const amt of verifiedByKey.values()) {
-    verifiedRevenueInr += amt;
+  for (const payment of verifiedByKey.values()) {
+    verifiedRevenueInr += payment.amountInr;
   }
 
   return {
     registrationType,
     registrations,
     submissions,
+    cashfreePayments,
     submissionsByRegId,
     stats: {
       totalCount: registrations.length,

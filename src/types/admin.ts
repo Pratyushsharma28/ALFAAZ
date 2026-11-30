@@ -33,15 +33,41 @@ export interface AdminRegistrationRecord {
   amountInr: number;
   createdAt: string;
   paymentStatus: CanonicalPaymentStatus;
+  paymentMethod?: 'UPI' | 'Cashfree';
   rawPaymentStatus: string;
   utr: string;
   adminRemarks: string;
   verifiedAt?: string;
   verifiedBy?: string;
   latestSubmissionId?: string;
+  cashfreeOrderId?: string;
+  cashfreePaymentId?: string;
   proofPath?: string;
   proofMimeType?: string;
   proofFileName?: string;
+  raw: Record<string, unknown>;
+}
+
+export type AdminCashfreePaymentStatus = 'pending' | 'failed' | 'paid';
+
+/** Cashfree checkout records stay separate from UPI proof submissions. */
+export interface AdminCashfreePaymentRecord {
+  id: string;
+  registrationId: string;
+  registrationCode: string;
+  registrationType: RegistrationType;
+  participantName: string;
+  orderId: string;
+  cfOrderId: string;
+  cfPaymentId: string;
+  paymentMethod: string;
+  amountInr: number;
+  currency: string;
+  orderStatus: string;
+  rawPaymentStatus: string;
+  status: AdminCashfreePaymentStatus;
+  createdAt: string;
+  paymentTime: string;
   raw: Record<string, unknown>;
 }
 
@@ -101,6 +127,7 @@ export interface AdminScopedSectionData {
   registrationType: RegistrationType;
   registrations: AdminRegistrationRecord[];
   submissions: AdminPaymentSubmissionRecord[];
+  cashfreePayments: AdminCashfreePaymentRecord[];
   submissionsByRegId: Map<string, AdminPaymentSubmissionRecord>;
   stats: {
     totalCount: number;
@@ -154,6 +181,7 @@ export interface AdminAnalyticsSummary {
 export interface AdminDashboardPayload {
   registrations: AdminRegistrationRecord[];
   submissions: AdminPaymentSubmissionRecord[];
+  cashfreePayments: AdminCashfreePaymentRecord[];
   stats: AdminDashboardStats;
   analytics: AdminAnalyticsSummary;
   warnings: string[];

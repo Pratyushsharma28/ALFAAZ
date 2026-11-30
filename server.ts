@@ -5,9 +5,9 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import registrationsHandler from './api/registrations.js';
 import paymentProofHandler from './api/registrations/payment-proof.js';
-import paymentStatusHandler from './api/payments/razorpay/status.js';
-import cashfreeCreateOrderHandler from './api/payments/cashfree/create-order.js';
-import cashfreeStatusHandler from './api/payments/cashfree/status.js';
+import paymentStatusHandler from './server/api-handlers/payments/razorpay/status.js';
+import cashfreeCreateOrderHandler from './server/api-handlers/payments/cashfree/create-order.js';
+import cashfreeStatusHandler from './server/api-handlers/payments/cashfree/status.js';
 import participantOtpHandler from './api/participant/auth/request-otp.js';
 import participantRegistrationsHandler from './api/participant/registrations.js';
 import participantResubmitHandler from './api/participant/resubmit-proof.js';
@@ -15,8 +15,9 @@ import participantTicketHandler from './api/participant/ticket.js';
 import ticketVerifyHandler from './api/tickets/verify.js';
 import staffSessionHandler from './api/staff/session.js';
 import staffCheckinHandler from './api/staff/checkin.js';
-import adminStaffHandler from './api/admin/staff.js';
-import adminCheckinsHandler from './api/admin/checkins.js';
+import adminStaffHandler from './server/api-handlers/admin/staff.js';
+import adminCheckinsHandler from './server/api-handlers/admin/checkins.js';
+import adminCashfreePaymentsHandler from './server/api-handlers/admin/cashfree-payments.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -75,6 +76,10 @@ async function startServer() {
 
   app.all('/api/admin/staff', (req, res) => {
     void adminStaffHandler(req, res);
+  });
+
+  app.all('/api/admin/cashfree-payments', (req, res) => {
+    void adminCashfreePaymentsHandler(req, res);
   });
 
   app.all('/api/admin/checkins', (req, res) => {

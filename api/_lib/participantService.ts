@@ -7,6 +7,7 @@ import {
   type ParsedUploadedFile,
 } from './httpUtils.js';
 import {
+  assertNoSuccessfulCashfreePayment,
   AUDIENCE_PASS_FEE_INR,
   AUTHORITATIVE_PASS_FEES_INR,
   type EntryPassTierId,
@@ -938,6 +939,7 @@ export async function resubmitParticipantPaymentProof(params: {
 
   const regPrimaryId = pickString(regRow, ['id', 'registration_id'], registrationId);
   const regCode = pickString(regRow, ['registration_code', 'reference_id', 'code'], regPrimaryId);
+  await assertNoSuccessfulCashfreePayment(supabase, regPrimaryId);
   const existingSubs = await fetchSubmissionsForRegistrations(
     supabase,
     [regPrimaryId],
