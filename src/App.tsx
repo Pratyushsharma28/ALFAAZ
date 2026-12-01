@@ -115,7 +115,10 @@ export default function App() {
             </div>
           }
         >
-          <PaymentResultPage onNavigateHome={() => navigateTo('/')} />
+          <PaymentResultPage
+            onNavigateHome={() => navigateTo('/')}
+            onNavigateMyTickets={() => navigateTo('/my-tickets')}
+          />
         </Suspense>
       </MotionConfig>
     );

@@ -5,7 +5,8 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
-  FileSearch,
+  CreditCard,
+  Eye,
   IndianRupee,
   QrCode,
   Radio,
@@ -14,7 +15,6 @@ import {
 } from 'lucide-react';
 import {
   AdminDashboardPayload,
-  AdminPaymentSubmissionRecord,
   AdminRegistrationRecord,
   CanonicalPaymentStatus,
   RealtimeConnectionStatus,
@@ -45,7 +45,6 @@ interface AdminOverviewAnalyticsProps {
   ) => void;
   onOpenVerification: (presetStatus?: 'all' | CanonicalPaymentStatus) => void;
   onSelectRegistration: (reg: AdminRegistrationRecord) => void;
-  onInspectSubmission: (sub: AdminPaymentSubmissionRecord) => void;
 }
 
 export function AdminOverviewAnalytics({
@@ -61,7 +60,6 @@ export function AdminOverviewAnalytics({
   onOpenRegistrations,
   onOpenVerification,
   onSelectRegistration,
-  onInspectSubmission,
 }: AdminOverviewAnalyticsProps) {
   const [granularity, setGranularity] = useState<'day' | 'month'>('day');
   const [hoveredBucketKey, setHoveredBucketKey] = useState<string | null>(null);
@@ -135,7 +133,13 @@ export function AdminOverviewAnalytics({
 
   if (!payload) return null;
 
-  const { stats, analytics, registrations, submissions, fetchedAt } = payload;
+  const { stats, analytics, registrations, cashfreePayments, fetchedAt } = payload;
+
+  const registrationByIdOrCode = new Map<string, AdminRegistrationRecord>();
+  for (const reg of registrations) {
+    if (reg.id) registrationByIdOrCode.set(reg.id, reg);
+    if (reg.registrationCode) registrationByIdOrCode.set(reg.registrationCode, reg);
+  }
 
   const maxPeriodCount = Math.max(1, ...series.map((b) => b.count));
   const maxCumulative = Math.max(1, ...series.map((b) => b.cumulativeCount));
@@ -214,9 +218,9 @@ export function AdminOverviewAnalytics({
           />
 
           <ClickableKpiCard
-            label="Verified Payments"
+            label="Paid Registrations"
             value={String(stats.verifiedCount)}
-            subtext="Combined verified approvals"
+            subtext="Confirmed Cashfree & legacy passes"
             accent="text-[#C8F36B]"
             hoverBorder="hover:border-[#C8F36B]/55"
             icon={<CheckCircle2 className="h-4 w-4 text-[#C8F36B]" aria-hidden="true" />}
@@ -226,7 +230,7 @@ export function AdminOverviewAnalytics({
           <ClickableKpiCard
             label="Pending Payments"
             value={String(stats.pendingCount)}
-            subtext="Open combined review queue"
+            subtext="Open Cashfree ledger"
             accent="text-[#F59E0B]"
             hoverBorder="hover:border-[#F59E0B]/55"
             icon={<Clock className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />}
@@ -234,9 +238,9 @@ export function AdminOverviewAnalytics({
           />
 
           <ClickableKpiCard
-            label="Rejected Payments"
+            label="Failed / Incomplete"
             value={String(stats.rejectedCount)}
-            subtext="Review rejected submissions"
+            subtext="Review incomplete checkouts"
             accent="text-[#FF1744]"
             hoverBorder="hover:border-[#FF1744]/55"
             icon={<XCircle className="h-4 w-4 text-[#FF1744]" aria-hidden="true" />}
@@ -648,12 +652,12 @@ export function AdminOverviewAnalytics({
                   Payment Analytics
                 </h2>
                 <p className="mt-0.5 text-xs text-[#EAE7E0]/60">
-                  Deduplicated verified revenue & submission status breakdown
+                  Deduplicated verified revenue & Cashfree payment breakdown
                 </p>
               </div>
               {stats.verificationRatePercent !== null && (
                 <div className="text-right">
-                  <p className="text-[11px] text-[#EAE7E0]/55">Approval Rate</p>
+                  <p className="text-[11px] text-[#EAE7E0]/55">Paid Rate</p>
                   <p className="font-mono-num text-lg font-bold text-[#C8F36B]">
                     {stats.verificationRatePercent}%
                   </p>
@@ -717,7 +721,7 @@ export function AdminOverviewAnalytics({
                   onClick={() => onOpenVerification('rejected')}
                   className="cursor-pointer border border-[#EAE7E0]/10 bg-[#050505] p-2.5 text-left transition-colors hover:border-[#FF1744]/50"
                 >
-                  <p className="text-[11px] text-[#FF1744]">Rejected</p>
+                  <p className="text-[11px] text-[#FF1744]">Failed / Rejected</p>
                   <p className="mt-0.5 font-mono-num text-lg font-bold text-[#EAE7E0]">
                     {stats.rejectedCount}
                   </p>
@@ -766,8 +770,8 @@ export function AdminOverviewAnalytics({
           </div>
 
           <p className="mt-4 border-t border-[#EAE7E0]/10 pt-3 text-[11px] leading-relaxed text-[#EAE7E0]/55">
-            Revenue includes verified payments only and is deduplicated per registration to
-            prevent double-counting across re-submissions.
+            Revenue includes verified Cashfree and legacy confirmed payments, deduplicated per
+            registration to prevent double-counting.
           </p>
         </section>
       </div>
@@ -876,7 +880,7 @@ export function AdminOverviewAnalytics({
           )}
         </section>
 
-        {/* Recent Payment Submissions */}
+        {/* Recent Cashfree Payments */}
         <section aria-labelledby="recent-payments-heading" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -884,76 +888,89 @@ export function AdminOverviewAnalytics({
                 id="recent-payments-heading"
                 className="font-display text-2xl font-black tracking-tight text-[#EAE7E0] uppercase"
               >
-                Recent Payment Submissions
+                Recent Cashfree Payments
               </h2>
               <p className="text-xs text-[#EAE7E0]/55">
-                Latest proofs recorded in{' '}
-                <code className="font-mono-num">payment_submissions</code>
+                Latest checkout orders recorded in{' '}
+                <code className="font-mono-num">cashfree_orders</code>
               </p>
             </div>
 
             <button
               type="button"
               onClick={() => onOpenVerification('all')}
-              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 border border-[#EAE7E0]/20 bg-[#0B0B0D] px-3 py-1 text-xs font-semibold text-[#EAE7E0] transition-colors hover:border-[#FF1744] hover:text-[#FF1744]"
+              className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 border border-[#EAE7E0]/20 bg-[#0B0B0D] px-3 py-1 text-xs font-semibold text-[#EAE7E0] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF]"
             >
-              <span>All Submissions ({stats.totalSubmissionCount})</span>
+              <span>All Orders ({cashfreePayments.length})</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
-          {submissions.length === 0 ? (
+          {cashfreePayments.length === 0 ? (
             <div className="border border-[#EAE7E0]/12 bg-[#0B0B0D] p-6 text-xs text-[#EAE7E0]/60">
-              No payment submissions recorded in Supabase yet.
+              No Cashfree orders recorded yet.
             </div>
           ) : (
             <div className="divide-y divide-[#EAE7E0]/10 border border-[#EAE7E0]/12 bg-[#0B0B0D]">
-              {submissions.slice(0, 5).map((sub) => {
-                const statusMeta = PAYMENT_STATUS_META[sub.status];
+              {cashfreePayments.slice(0, 5).map((payment) => {
+                const isPaid = payment.status === 'paid';
+                const isFailed = payment.status === 'failed';
+                const badgeClass = isPaid
+                  ? 'border-[#C8F36B]/40 bg-[#C8F36B]/10 text-[#C8F36B]'
+                  : isFailed
+                    ? 'border-[#FF1744]/40 bg-[#FF1744]/10 text-[#FF1744]'
+                    : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]';
+                const linkedReg =
+                  registrationByIdOrCode.get(payment.registrationId) ??
+                  registrationByIdOrCode.get(payment.registrationCode);
                 return (
                   <div
-                    key={sub.id}
+                    key={payment.id || payment.orderId}
                     className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span
                           className={`border px-1.5 py-0.5 font-mono-num text-[10px] font-bold uppercase ${
-                            REGISTRATION_TYPE_META[sub.registrationType].borderClass
+                            REGISTRATION_TYPE_META[payment.registrationType].borderClass
                           }`}
                         >
-                          {REGISTRATION_TYPE_META[sub.registrationType].shortLabel}
+                          {REGISTRATION_TYPE_META[payment.registrationType].shortLabel}
                         </span>
                         <span
-                          className={`inline-flex items-center border px-2 py-0.5 text-[10px] font-semibold ${statusMeta.borderClass} ${statusMeta.textClass}`}
+                          className={`inline-flex items-center border px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeClass}`}
                         >
-                          {statusMeta.label}
+                          {payment.rawPaymentStatus || payment.status}
                         </span>
                         <span className="font-mono-num text-[#00E5FF]">
-                          {sub.registrationCode || sub.registrationId}
+                          {payment.registrationCode || payment.registrationId}
                         </span>
-                        <span className="font-mono-num text-[#C8F36B]">UTR: {sub.utr}</span>
                       </div>
                       <p className="mt-1 truncate text-sm font-semibold text-[#EAE7E0]">
-                        {sub.participantName}
+                        {payment.participantName}
                         <span className="font-mono-num text-xs font-normal text-[#EAE7E0]/65">
                           {' '}
-                          · {formatInr(sub.amountInr)}
+                          · {formatInr(payment.amountInr)}
+                          {payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}
                         </span>
                       </p>
-                      <p className="mt-0.5 font-mono-num text-[11px] text-[#EAE7E0]/50">
-                        {formatDateTime(sub.submittedAt)}
+                      <p className="mt-0.5 truncate font-mono-num text-[11px] text-[#EAE7E0]/50">
+                        <CreditCard className="mr-1 inline h-3 w-3 text-[#00E5FF]" aria-hidden="true" />
+                        {payment.cfPaymentId || payment.orderId || '—'} ·{' '}
+                        {formatDateTime(payment.paymentTime || payment.createdAt)}
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onInspectSubmission(sub)}
-                      className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center justify-center gap-1.5 border border-[#FF1744]/60 bg-[#FF1744]/10 px-3 py-1.5 text-xs font-semibold text-[#FF1744] transition-colors hover:bg-[#FF1744] hover:text-[#EAE7E0]"
-                    >
-                      <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{sub.status === 'pending' ? 'Verify' : 'Inspect'}</span>
-                    </button>
+                    {linkedReg && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectRegistration(linkedReg)}
+                        className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center justify-center gap-1.5 border border-[#EAE7E0]/20 bg-[#050505] px-3 py-1.5 text-xs font-semibold text-[#EAE7E0] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                      >
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>View</span>
+                      </button>
+                    )}
                   </div>
                 );
               })}

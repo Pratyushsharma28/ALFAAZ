@@ -32,6 +32,7 @@ export type ParticipantPaymentStatusCode =
   | 'payment_pending'
   | 'proof_submitted'
   | 'verified'
+  | 'failed'
   | 'rejected';
 
 export interface ParticipantPaymentHistoryItem {
@@ -79,6 +80,7 @@ export interface ParticipantRegistrationItem {
   paymentStatusLabel: string;
   ticketStatusLabel: string;
   rejectionReason: string | null;
+  canRetryPayment: boolean;
   canResubmitProof: boolean;
   ticket: ParticipantConfirmedTicketInfo | null;
   paymentHistory: ParticipantPaymentHistoryItem[];
@@ -485,16 +487,30 @@ function mapCashfreeOrderToHistoryItem(
   fallbackAmountInr: number
 ): ParticipantPaymentHistoryItem {
   const id = pickString(row, ['id', 'order_id'], randomUUID());
-  const rawStatus = pickString(row, ['payment_status'], 'PENDING');
-  // Only our backend's exact PAID state represents a confirmed Cashfree payment.
-  // Failed or abandoned checkout attempts are not admin-rejected UPI proofs.
-  const verificationStatus =
-    rawStatus.trim().toUpperCase() === 'PAID' ? 'verified' : 'pending';
+  const rawPaymentStatus = pickString(row, ['payment_status'], 'PENDING').trim().toUpperCase();
+  const rawOrderStatus = pickString(row, ['order_status'], '').trim().toUpperCase();
+
+  const isPaid = rawPaymentStatus === 'PAID';
+  const isCancelled =
+    ['CANCELLED', 'CANCELED', 'USER_DROPPED'].includes(rawPaymentStatus) ||
+    ['CANCELLED', 'CANCELED', 'USER_DROPPED'].includes(rawOrderStatus);
+  const isFailed =
+    !isPaid &&
+    (isCancelled ||
+      ['FAILED', 'EXPIRED'].includes(rawPaymentStatus) ||
+      ['EXPIRED', 'TERMINATED'].includes(rawOrderStatus));
+
+  const verificationStatus: 'pending' | 'verified' | 'rejected' = isPaid
+    ? 'verified'
+    : isFailed
+      ? 'rejected'
+      : 'pending';
 
   const amountSubmittedInr =
     pickNumber(row, ['amount_inr']) ?? fallbackAmountInr;
   const paymentReference = pickString(row, ['cf_payment_id', 'order_id'], '—');
   const submittedAt = pickString(row, ['payment_time', 'created_at']);
+  const methodLabel = pickString(row, ['payment_method']);
 
   return {
     id,
@@ -502,22 +518,31 @@ function mapCashfreeOrderToHistoryItem(
     paymentMethod: 'Cashfree',
     amountSubmittedInr,
     utr: paymentReference,
-    proofFileName: 'Cashfree Hosted Checkout',
+    proofFileName: methodLabel
+      ? `Cashfree (${methodLabel.toUpperCase()})`
+      : 'Cashfree Checkout',
     proofSubmitted: false,
-    proofStatusLabel:
-      verificationStatus === 'verified'
-        ? 'Cashfree Payment Confirmed'
-        : 'Awaiting Cashfree Payment',
+    proofStatusLabel: isPaid
+      ? 'Cashfree Payment Confirmed'
+      : isCancelled
+        ? 'Cashfree Checkout Cancelled'
+        : isFailed
+          ? 'Cashfree Payment Failed'
+          : 'Awaiting Cashfree Payment',
     verificationStatus,
-    verificationStatusLabel:
-      verificationStatus === 'verified'
-        ? 'Verified — Cashfree Payment Confirmed'
-        : 'Payment Pending',
-    reviewedAt:
-      verificationStatus === 'verified'
-        ? pickOptionalString(row, ['payment_time', 'updated_at'])
+    verificationStatusLabel: isPaid
+      ? 'Verified — Cashfree Payment Confirmed'
+      : isCancelled
+        ? 'Cancelled — Retry via Cashfree'
+        : isFailed
+          ? 'Failed — Retry via Cashfree'
+          : 'Awaiting Cashfree Payment',
+    reviewedAt: isPaid ? pickOptionalString(row, ['payment_time', 'updated_at']) : null,
+    rejectionReason: isCancelled
+      ? 'Cashfree checkout was cancelled before payment completed. You can retry payment anytime.'
+      : isFailed
+        ? 'Cashfree payment failed or expired. You can retry payment securely via Cashfree Checkout.'
         : null,
-    rejectionReason: null,
   };
 }
 
@@ -567,7 +592,6 @@ function buildRegistrationItem(params: {
   ]);
   const regCanonical = regRawStatus ? normalizeCanonicalStatus(regRawStatus) : null;
 
-  // Match Admin Dashboard reconciliation: honor explicit verified/rejected from latest submission or registration
   let reconciled: 'verified' | 'rejected' | 'pending' = 'pending';
   if (confirmedCashfreePayment) {
     reconciled = 'verified';
@@ -577,10 +601,7 @@ function buildRegistrationItem(params: {
     reconciled = regCanonical;
   }
 
-  const regHasUtrOrProof = Boolean(
-    pickOptionalString(regRow, ['utr', 'transaction_id', 'utr_number', 'upi_ref']) ||
-      pickOptionalString(regRow, ['proof_storage_path', 'proof_path', 'storage_path', 'file_path'])
-  );
+  const latestLegacyUpi = historyItems.find((item) => item.paymentMethod === 'UPI') ?? null;
 
   let paymentStatus: ParticipantPaymentStatusCode;
   let paymentStatusLabel: string;
@@ -592,16 +613,19 @@ function buildRegistrationItem(params: {
     ticketStatusLabel =
       registrationType === 'AUDIENCE' ? 'Confirmed Audience Pass Ready' : 'Confirmed Ticket Ready';
   } else if (reconciled === 'rejected') {
-    paymentStatus = 'rejected';
-    paymentStatusLabel = 'Rejected — Action Required';
-    ticketStatusLabel = 'Not Issued (Action Required)';
-  } else if (historyItems.length > 0 || regHasUtrOrProof) {
+    const isCashfreeFailure = latestHistory?.paymentMethod === 'Cashfree' || !latestLegacyUpi;
+    paymentStatus = isCashfreeFailure ? 'failed' : 'rejected';
+    paymentStatusLabel = isCashfreeFailure
+      ? 'Payment Incomplete — Retry via Cashfree'
+      : 'Payment Incomplete';
+    ticketStatusLabel = 'Not Issued (Payment Incomplete)';
+  } else if (latestHistory?.paymentMethod === 'UPI' && latestHistory.proofSubmitted) {
     paymentStatus = 'proof_submitted';
-    paymentStatusLabel = 'Proof Submitted — Awaiting Verification';
-    ticketStatusLabel = 'Pending Admin Verification';
+    paymentStatusLabel = 'Legacy Proof Recorded';
+    ticketStatusLabel = 'Awaiting Payment Completion';
   } else {
     paymentStatus = 'payment_pending';
-    paymentStatusLabel = 'Payment Pending';
+    paymentStatusLabel = 'Awaiting Cashfree Payment';
     ticketStatusLabel = 'Payment Pending';
   }
 
@@ -615,7 +639,7 @@ function buildRegistrationItem(params: {
       : parsedCategories.display;
 
   const rejectionReason =
-    paymentStatus === 'rejected'
+    paymentStatus === 'failed' || paymentStatus === 'rejected'
       ? latestHistory?.rejectionReason ||
         pickOptionalString(regRow, [
           'admin_remarks',
@@ -624,7 +648,7 @@ function buildRegistrationItem(params: {
           'remarks',
           'notes',
         ]) ||
-        'Submitted payment proof could not be verified. Please verify your UTR and upload a clear payment screenshot.'
+        'Payment was not completed. Please complete or retry your payment via Cashfree Checkout.'
       : null;
 
   const verifiedAt =
@@ -695,7 +719,8 @@ function buildRegistrationItem(params: {
     paymentStatusLabel,
     ticketStatusLabel,
     rejectionReason,
-    canResubmitProof: paymentStatus === 'rejected' || paymentStatus === 'payment_pending',
+    canRetryPayment: paymentStatus !== 'verified',
+    canResubmitProof: false,
     ticket,
     paymentHistory: historyItems,
   };
@@ -844,7 +869,7 @@ export async function getVerifiedTicketPdfForParticipant(params: {
   if (item.paymentStatus !== 'verified' || !item.ticket) {
     throw new ApiHttpError(
       403,
-      'Confirmed ticket download is only available after an ALFAAZ organizer verifies your payment.',
+      'Confirmed ticket download is only available after your Cashfree payment is confirmed.',
       'PAYMENT_NOT_VERIFIED'
     );
   }

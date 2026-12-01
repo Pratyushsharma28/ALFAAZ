@@ -36,7 +36,8 @@ import type {
   TicketQrVerificationResponse,
 } from '../../types/participant';
 import { TicketQrPassCard } from './TicketQrPassCard';
-import { ResubmitProofPanel } from './ResubmitProofPanel';
+import { createCashfreeOrder, RegistrationApiError } from '../../services/registrationApi';
+import { openCashfreeCheckout } from '../../services/cashfreeCheckout';
 
 interface ParticipantPortalProps {
   onNavigateHome: () => void;
@@ -60,10 +61,9 @@ function getStatusBadgeStyle(status: ParticipantPaymentStatusCode): string {
   switch (status) {
     case 'verified':
       return 'border-[#C8F36B]/60 bg-[#0D1A0E] text-[#C8F36B]';
+    case 'failed':
     case 'rejected':
       return 'border-[#FF1744]/65 bg-[#17060A] text-[#FF1744]';
-    case 'proof_submitted':
-      return 'border-[#FF6D00]/60 bg-[#140B06] text-[#FF6D00]';
     default:
       return 'border-[#00E5FF]/50 bg-[#060E12] text-[#00E5FF]';
   }
@@ -111,6 +111,8 @@ export default function ParticipantPortal({
   const [loadingData, setLoadingData] = useState(false);
   const [refreshingData, setRefreshingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [retryingRegId, setRetryingRegId] = useState<string | null>(null);
+  const [retryErrorByRegId, setRetryErrorByRegId] = useState<Record<string, string>>({});
 
   // Run QR verification lookup whenever qrParams are present
   useEffect(() => {
@@ -400,6 +402,31 @@ export default function ParticipantPortal({
     setQrParams(null);
   };
 
+  const handleRetryCashfreePayment = async (reg: ParticipantRegistrationItem) => {
+    if (retryingRegId) return;
+    setRetryingRegId(reg.registrationId);
+    setRetryErrorByRegId((prev) => {
+      const next = { ...prev };
+      delete next[reg.registrationId];
+      return next;
+    });
+
+    try {
+      const order = await createCashfreeOrder({ registrationId: reg.registrationId });
+      await openCashfreeCheckout(order.paymentSessionId, order.cashfreeMode);
+    } catch (err) {
+      const message =
+        err instanceof RegistrationApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to open Cashfree Checkout right now. Please try again.';
+      setRetryErrorByRegId((prev) => ({ ...prev, [reg.registrationId]: message }));
+    } finally {
+      setRetryingRegId(null);
+    }
+  };
+
   const summary = useMemo(() => {
     const list = portalData?.registrations ?? [];
     return {
@@ -408,7 +435,9 @@ export default function ParticipantPortal({
       pending: list.filter(
         (r) => r.paymentStatus === 'proof_submitted' || r.paymentStatus === 'payment_pending'
       ).length,
-      rejected: list.filter((r) => r.paymentStatus === 'rejected').length,
+      rejected: list.filter(
+        (r) => r.paymentStatus === 'rejected' || r.paymentStatus === 'failed'
+      ).length,
     };
   }, [portalData]);
 
@@ -788,17 +817,17 @@ export default function ParticipantPortal({
                   {summary.verified}
                 </p>
               </div>
-              <div className="border border-[#FF6D00]/30 bg-[#120A06] p-4">
-                <p className="font-mono-num text-[10px] tracking-widest text-[#FF6D00] uppercase">
-                  Awaiting Verification
+              <div className="border border-[#00E5FF]/30 bg-[#060E12] p-4">
+                <p className="font-mono-num text-[10px] tracking-widest text-[#00E5FF] uppercase">
+                  Payment Pending
                 </p>
-                <p className="mt-1 font-display text-3xl font-black text-[#FF6D00]">
+                <p className="mt-1 font-display text-3xl font-black text-[#00E5FF]">
                   {summary.pending}
                 </p>
               </div>
               <div className="border border-[#FF1744]/35 bg-[#12060A] p-4">
                 <p className="font-mono-num text-[10px] tracking-widest text-[#FF1744] uppercase">
-                  Action Required
+                  Failed / Incomplete
                 </p>
                 <p className="mt-1 font-display text-3xl font-black text-[#FF1744]">
                   {summary.rejected}
@@ -932,7 +961,7 @@ export default function ParticipantPortal({
                         >
                           {reg.paymentStatus === 'verified' ? (
                             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : reg.paymentStatus === 'rejected' ? (
+                          ) : reg.paymentStatus === 'rejected' || reg.paymentStatus === 'failed' ? (
                             <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                           ) : (
                             <Clock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -946,7 +975,7 @@ export default function ParticipantPortal({
                             className={
                               reg.paymentStatus === 'verified'
                                 ? 'text-[#C8F36B]'
-                                : reg.paymentStatus === 'rejected'
+                                : reg.paymentStatus === 'rejected' || reg.paymentStatus === 'failed'
                                   ? 'text-[#FF1744]'
                                   : 'text-[#EAE7E0]'
                             }
@@ -1031,17 +1060,71 @@ export default function ParticipantPortal({
                       </p>
                     )}
 
-                    {/* Confirmed Ticket Section (STRICTLY rendered only after admin verification) */}
+                    {/* Confirmed Ticket Section (STRICTLY rendered only after verified payment) */}
                     <TicketQrPassCard
                       registration={reg}
                       onInspectQrVerification={handleInspectQrUrl}
                     />
 
-                    {/* Resubmission Flow when Rejected or Awaiting Initial Proof */}
-                    <ResubmitProofPanel
-                      registration={reg}
-                      onResubmitted={() => loadRegistrations(true)}
-                    />
+                    {/* Cashfree Payment Retry / Completion CTA when unpaid or failed */}
+                    {reg.paymentStatus !== 'verified' && reg.canRetryPayment && (
+                      <div
+                        className={`mt-6 border p-5 ${
+                          reg.paymentStatus === 'failed' || reg.paymentStatus === 'rejected'
+                            ? 'border-[#FF1744]/55 bg-[#13060A]'
+                            : 'border-[#00E5FF]/45 bg-[#060E12]'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <p
+                              className={`font-mono-num text-xs font-bold tracking-[0.18em] uppercase ${
+                                reg.paymentStatus === 'failed' || reg.paymentStatus === 'rejected'
+                                  ? 'text-[#FF1744]'
+                                  : 'text-[#00E5FF]'
+                              }`}
+                            >
+                              {reg.paymentStatus === 'failed' || reg.paymentStatus === 'rejected'
+                                ? 'Payment Incomplete'
+                                : 'Complete Cashfree Payment'}
+                            </p>
+                            <p className="mt-1 text-xs leading-relaxed text-[#EAE7E0]/80">
+                              {reg.rejectionReason ||
+                                'Complete your registration payment securely via Cashfree Checkout to unlock your verified Ticket ID and QR pass.'}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={retryingRegId !== null}
+                            onClick={() => void handleRetryCashfreePayment(reg)}
+                            className="neon-cta-breathe inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 border border-[#FF1744] bg-[#FF1744] px-5 py-2.5 font-display text-base font-extrabold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54] disabled:cursor-not-allowed disabled:opacity-55"
+                          >
+                            {retryingRegId === reg.registrationId ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                <span>Starting Cashfree...</span>
+                              </>
+                            ) : (
+                              <>
+                                <CreditCard className="h-4 w-4" aria-hidden="true" />
+                                <span>
+                                  {reg.paymentStatus === 'failed' || reg.paymentStatus === 'rejected'
+                                    ? `Retry Cashfree Payment · ₹${reg.amountPayableInr}`
+                                    : `Complete Payment via Cashfree · ₹${reg.amountPayableInr}`}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        {retryErrorByRegId[reg.registrationId] && (
+                          <p role="alert" className="mt-3 text-xs font-medium text-[#FF8A9E]">
+                            {retryErrorByRegId[reg.registrationId]}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     {/* Per-Registration Payment History */}
                     <div className="mt-6 border-t border-[#EAE7E0]/12 pt-5">
@@ -1054,7 +1137,7 @@ export default function ParticipantPortal({
 
                       {reg.paymentHistory.length === 0 ? (
                         <p className="mt-3 border border-[#EAE7E0]/10 bg-[#050505] px-4 py-3 text-xs text-[#EAE7E0]/65">
-                          No UPI payment submission recorded for this registration yet.
+                          No Cashfree payment attempts recorded for this registration yet.
                         </p>
                       ) : (
                         <div className="mt-3 space-y-2.5">
@@ -1065,7 +1148,7 @@ export default function ParticipantPortal({
                             >
                               <div>
                                 <p className="font-mono-num text-[10px] text-[#EAE7E0]/50 uppercase">
-                                  Submitted Date
+                                  Attempt / Paid Date
                                 </p>
                                 <p className="mt-0.5 font-mono-num text-[#EAE7E0]">
                                   {formatDateTime(item.submittedAt)}
@@ -1081,23 +1164,24 @@ export default function ParticipantPortal({
                               </div>
                               <div>
                                 <p className="font-mono-num text-[10px] text-[#EAE7E0]/50 uppercase">
-                                  UTR / Reference
+                                  Payment / Order Ref
                                 </p>
-                                <p className="mt-0.5 font-mono-num text-[#C8F36B]">
+                                <p className="mt-0.5 break-all font-mono-num text-[#C8F36B]">
                                   {item.utr}
                                 </p>
                               </div>
                               <div>
                                 <p className="font-mono-num text-[10px] text-[#EAE7E0]/50 uppercase">
-                                  Proof Submission
+                                  Payment Channel
                                 </p>
                                 <p className="mt-0.5 truncate text-[#EAE7E0]/85" title={item.proofFileName}>
-                                  {item.proofStatusLabel} ({item.proofFileName})
+                                  {item.proofStatusLabel}
+                                  {item.proofFileName ? ` (${item.proofFileName})` : ''}
                                 </p>
                               </div>
                               <div>
                                 <p className="font-mono-num text-[10px] text-[#EAE7E0]/50 uppercase">
-                                  Admin Verification
+                                  Payment Status
                                 </p>
                                 <p
                                   className={`mt-0.5 font-semibold ${
@@ -1105,19 +1189,19 @@ export default function ParticipantPortal({
                                       ? 'text-[#C8F36B]'
                                       : item.verificationStatus === 'rejected'
                                         ? 'text-[#FF1744]'
-                                        : 'text-[#FF6D00]'
+                                        : 'text-[#00E5FF]'
                                   }`}
                                 >
                                   {item.verificationStatusLabel}
                                 </p>
                                 {item.reviewedAt && (
                                   <p className="mt-0.5 font-mono-num text-[10px] text-[#EAE7E0]/50">
-                                    Reviewed: {formatDateTime(item.reviewedAt)}
+                                    Confirmed: {formatDateTime(item.reviewedAt)}
                                   </p>
                                 )}
                                 {item.rejectionReason && (
                                   <p className="mt-1 text-[11px] text-[#FF1744]">
-                                    Reason: {item.rejectionReason}
+                                    Note: {item.rejectionReason}
                                   </p>
                                 )}
                               </div>

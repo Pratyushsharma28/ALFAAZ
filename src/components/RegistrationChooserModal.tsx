@@ -146,7 +146,7 @@ export function RegistrationChooserModal({
 
                   <p className="mt-3 text-sm leading-relaxed text-[#EAE7E0]/80">
                     For guests coming to experience the live performances from the auditorium floor.
-                    Quick 2-step form and UPI checkout.
+                    Quick 2-step form and instant Cashfree checkout.
                   </p>
 
                   <ul className="mt-4 space-y-1.5 border-t border-[#EAE7E0]/12 pt-4 text-xs text-[#EAE7E0]/75">

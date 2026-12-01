@@ -239,14 +239,12 @@ test('admin client uses the protected endpoint and does not query cashfree_order
   );
   assert.match(source, /fetchCashfreeAdminPayments\(\)/);
   assert.match(source, /\/api\/admin\/cashfree-payments/);
-  assert.match(source, /hasSuccessfulCashfreePayment/);
   assert.doesNotMatch(source, /from\('cashfree_orders'\)/);
+  assert.doesNotMatch(source, /updatePaymentVerificationStatus/);
+  assert.doesNotMatch(source, /getSignedPaymentProofUrl/);
   const dashboardBlock = source.slice(
     source.indexOf('export async function fetchAdminDashboardData'),
     source.indexOf('// Index registrations by both id')
   );
   assert.match(dashboardBlock, /fetchCashfreeAdminPayments\(\)/);
-  const updateBlock = source.slice(source.indexOf('export async function updatePaymentVerificationStatus'));
-  assert.match(updateBlock, /await hasSuccessfulCashfreePayment\(submission\.registrationId\)/);
-  assert.match(updateBlock, /ALREADY_VERIFIED/);
 });

@@ -2,11 +2,19 @@ import type { NodeHttpRequest, NodeHttpResponse } from './_lib/httpUtils.js';
 import { sendJson } from './_lib/httpUtils.js';
 import cashfreeCreateOrderHandler from '../server/api-handlers/payments/cashfree/create-order.js';
 import cashfreeStatusHandler from '../server/api-handlers/payments/cashfree/status.js';
+import cashfreeWebhookHandler from '../server/api-handlers/payments/cashfree/webhook.js';
 import razorpayStatusHandler from '../server/api-handlers/payments/razorpay/status.js';
+
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
 
 const ROUTES: Record<string, (req: NodeHttpRequest, res: NodeHttpResponse) => Promise<void>> = {
   'cashfree/create-order': cashfreeCreateOrderHandler,
   'cashfree/status': cashfreeStatusHandler,
+  'cashfree/webhook': cashfreeWebhookHandler,
   'razorpay/status': razorpayStatusHandler,
 };
 

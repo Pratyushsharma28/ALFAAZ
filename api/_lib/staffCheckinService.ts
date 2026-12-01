@@ -264,9 +264,10 @@ interface NormalizedRegistrationSummary {
 async function fetchAllNormalizedRegistrations(
   supabase: SupabaseClient
 ): Promise<NormalizedRegistrationSummary[]> {
-  const [regsRes, subsRes] = await Promise.all([
+  const [regsRes, subsRes, cashfreeRes] = await Promise.all([
     supabase.from('registrations').select('*'),
     supabase.from('payment_submissions').select('*'),
+    supabase.from('cashfree_orders').select('*'),
   ]);
 
   if (regsRes.error) {
@@ -276,16 +277,33 @@ async function fetchAllNormalizedRegistrations(
       'DB_QUERY_ERROR'
     );
   }
-  if (subsRes.error) {
+  if (subsRes.error && !isMissingTableError(subsRes.error)) {
     throw new ApiHttpError(
       500,
       `Unable to load payment submissions: ${subsRes.error.message}`,
       'DB_QUERY_ERROR'
     );
   }
+  if (cashfreeRes.error && !isMissingTableError(cashfreeRes.error)) {
+    throw new ApiHttpError(
+      500,
+      `Unable to load Cashfree payment records: ${cashfreeRes.error.message}`,
+      'DB_QUERY_ERROR'
+    );
+  }
 
   const regRows = (regsRes.data as Record<string, unknown>[] | null) ?? [];
   const subRows = (subsRes.data as Record<string, unknown>[] | null) ?? [];
+  const cashfreeRows = (cashfreeRes.data as Record<string, unknown>[] | null) ?? [];
+
+  const paidCashfreeByRegId = new Map<string, Record<string, unknown>>();
+  for (const order of cashfreeRows) {
+    const regId = pickString(order, ['registration_id']);
+    const payStatus = pickString(order, ['payment_status']).toUpperCase();
+    if (regId && payStatus === 'PAID' && !paidCashfreeByRegId.has(regId)) {
+      paidCashfreeByRegId.set(regId, order);
+    }
+  }
 
   const subsByRegKey = new Map<string, Record<string, unknown>[]>();
   for (const sub of subRows) {
@@ -330,9 +348,12 @@ async function fetchAllNormalizedRegistrations(
       'verification_status',
     ]);
     const regCanonical = regRawStatus ? normalizeCanonicalStatus(regRawStatus) : null;
+    const paidCashfreeOrder = paidCashfreeByRegId.get(registrationId) ?? null;
 
     let reconciled: 'verified' | 'rejected' | 'pending' = 'pending';
-    if (latestSubStatus && latestSubStatus !== 'pending') {
+    if (paidCashfreeOrder) {
+      reconciled = 'verified';
+    } else if (latestSubStatus && latestSubStatus !== 'pending') {
       reconciled = latestSubStatus;
     } else if (regCanonical && regCanonical !== 'pending') {
       reconciled = regCanonical;
@@ -357,6 +378,9 @@ async function fetchAllNormalizedRegistrations(
     const verifiedAt =
       reconciled === 'verified'
         ? pickOptionalString(regRow, ['verified_at', 'reviewed_at']) ??
+          (paidCashfreeOrder
+            ? pickOptionalString(paidCashfreeOrder, ['payment_time', 'updated_at', 'created_at'])
+            : null) ??
           (latestSub ? pickOptionalString(latestSub, ['verified_at', 'reviewed_at']) : null)
         : null;
 

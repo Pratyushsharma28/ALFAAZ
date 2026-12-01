@@ -31,9 +31,7 @@ export type AdminApiErrorCode =
   | 'UNAUTHENTICATED'
   | 'ACCESS_DENIED'
   | 'RLS_FORBIDDEN'
-  | 'QUERY_ERROR'
-  | 'STORAGE_ERROR'
-  | 'ALREADY_VERIFIED';
+  | 'QUERY_ERROR';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 
@@ -69,15 +67,6 @@ function isRlsOrPermissionError(err: { code?: string; message?: string } | null)
     /permission denied|row-level security|not authorized|insufficient privilege/i.test(
       err.message ?? ''
     )
-  );
-}
-
-function isConstraintOrEnumError(err: { code?: string; message?: string } | null): boolean {
-  if (!err) return false;
-  return (
-    err.code === '22P02' ||
-    err.code === '23514' ||
-    /invalid input value for enum|violates check constraint/i.test(err.message ?? '')
   );
 }
 
@@ -206,15 +195,6 @@ function normalizeParticipantNames(raw: unknown): string {
     return raw.trim();
   }
   return '';
-}
-
-function detectExistingColumn(row: Record<string, unknown>, candidates: string[]): string | null {
-  for (const candidate of candidates) {
-    if (Object.prototype.hasOwnProperty.call(row, candidate)) {
-      return candidate;
-    }
-  }
-  return null;
 }
 
 /**
@@ -442,15 +422,6 @@ async function fetchCashfreeAdminPayments(): Promise<Record<string, unknown>[]> 
   }
 }
 
-export async function hasSuccessfulCashfreePayment(registrationId: string): Promise<boolean> {
-  if (!registrationId.trim()) return false;
-  const query = new URLSearchParams({ registrationId: registrationId.trim() });
-  const result = await requestCashfreeAdminApi<{ paid?: boolean }>(
-    `/api/admin/cashfree-payments?${query.toString()}`
-  );
-  return result.paid === true;
-}
-
 async function selectAllTableRows(
   table: 'registrations' | 'payment_submissions'
 ): Promise<Record<string, unknown>[]> {
@@ -568,8 +539,13 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
   });
 
   const paidCashfreeByRegistration = new Map<string, AdminCashfreePaymentRecord>();
+  const latestCashfreeByRegistration = new Map<string, AdminCashfreePaymentRecord>();
   for (const payment of normalizedCashfreePayments) {
-    if (payment.status === 'paid' && payment.registrationId && !paidCashfreeByRegistration.has(payment.registrationId)) {
+    if (!payment.registrationId) continue;
+    if (!latestCashfreeByRegistration.has(payment.registrationId)) {
+      latestCashfreeByRegistration.set(payment.registrationId, payment);
+    }
+    if (payment.status === 'paid' && !paidCashfreeByRegistration.has(payment.registrationId)) {
       paidCashfreeByRegistration.set(payment.registrationId, payment);
     }
   }
@@ -699,6 +675,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     const registrationCode = pickString(row, ['registration_code', 'reference_id', 'code'], id);
     const latestSub = latestSubByRegId.get(id) ?? latestSubByRegId.get(registrationCode);
     const paidCashfree = paidCashfreeByRegistration.get(id);
+    const latestCashfree = paidCashfree ?? latestCashfreeByRegistration.get(id);
 
     const registrationType = resolveRegistrationType(
       row,
@@ -734,8 +711,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
     ]);
     const ownNormalizedStatus = ownRawStatus ? normalizePaymentStatus(ownRawStatus) : null;
 
-    // Reconcile status: if registration has no status or is still default 'pending'
-    // while its latest payment submission has been explicitly verified or rejected, reflect the submission decision.
+    // Reconcile status: Cashfree PAID always wins; otherwise reflect registration or latest Cashfree/legacy status.
     const effectiveRawStatus = paidCashfree
       ? 'PAID'
       : !ownRawStatus || (ownNormalizedStatus === 'pending' && latestSub && latestSub.status !== 'pending')
@@ -787,7 +763,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
       createdAt: pickString(row, ['created_at', 'registered_at', 'registration_date']),
       paymentStatus: normalizePaymentStatus(effectiveRawStatus),
       rawPaymentStatus: effectiveRawStatus,
-      paymentMethod: paidCashfree ? 'Cashfree' : latestSub?.status === 'verified' ? 'UPI' : undefined,
+      paymentMethod: latestCashfree ? 'Cashfree' : latestSub?.status === 'verified' ? 'UPI' : undefined,
       utr: pickString(
         row,
         ['utr', 'transaction_id', 'utr_number', 'upi_ref'],
@@ -799,12 +775,14 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
         latestSub?.adminRemarks ?? ''
       ),
       verifiedAt:
-        pickOptionalString(row, ['verified_at', 'reviewed_at']) ?? latestSub?.verifiedAt,
+        pickOptionalString(row, ['verified_at', 'reviewed_at']) ??
+        paidCashfree?.paymentTime ??
+        latestSub?.verifiedAt,
       verifiedBy:
         pickOptionalString(row, ['verified_by', 'reviewed_by']) ?? latestSub?.verifiedBy,
       latestSubmissionId: latestSub?.id,
-      cashfreeOrderId: paidCashfree?.orderId,
-      cashfreePaymentId: paidCashfree?.cfPaymentId,
+      cashfreeOrderId: latestCashfree?.orderId,
+      cashfreePaymentId: latestCashfree?.cfPaymentId,
       proofPath:
         pickOptionalString(row, ['proof_storage_path', 'proof_path', 'storage_path', 'file_path']) ??
         latestSub?.proofPath,
@@ -1076,286 +1054,6 @@ function buildRegistrationAndPaymentAnalytics(
   };
 }
 
-/**
- * Normalizes a stored path into the relative object key inside private bucket `payment-proofs`
- * and generates a short-lived authenticated signed URL (5 minutes).
- */
-export function normalizeProofObjectPath(rawPath: string): string {
-  let clean = rawPath.trim();
-  if (!clean) return '';
-
-  // If a full Supabase storage URL was stored, extract the object path after /payment-proofs/
-  const bucketMarker = '/payment-proofs/';
-  const markerIdx = clean.indexOf(bucketMarker);
-  if (markerIdx !== -1) {
-    clean = clean.slice(markerIdx + bucketMarker.length);
-  }
-
-  // Strip query strings if any were appended
-  const queryIdx = clean.indexOf('?');
-  if (queryIdx !== -1) {
-    clean = clean.slice(0, queryIdx);
-  }
-
-  // Strip leading slashes or redundant bucket prefix
-  clean = clean.replace(/^\/+/, '');
-  if (clean.startsWith('payment-proofs/')) {
-    clean = clean.slice('payment-proofs/'.length);
-  }
-
-  return clean;
-}
-
-export async function getSignedPaymentProofUrl(rawPath: string): Promise<string> {
-  const admin = await getCurrentVerifiedAdmin();
-  if (!admin) {
-    throw new AdminApiError('Authentication required to view payment proofs.', 'UNAUTHENTICATED');
-  }
-
-  const objectPath = normalizeProofObjectPath(rawPath);
-  if (!objectPath) {
-    throw new AdminApiError('No payment proof file path recorded for this submission.', 'STORAGE_ERROR');
-  }
-
-  const supabase = getSupabaseClient();
-  const { data, error } = await supabase.storage
-    .from('payment-proofs')
-    .createSignedUrl(objectPath, 300);
-
-  if (error || !data?.signedUrl) {
-    if (isRlsOrPermissionError(error)) {
-      throw new AdminApiError(
-        'Storage permission denied for bucket payment-proofs. Ensure your Storage RLS policy grants SELECT to admin_users.',
-        'RLS_FORBIDDEN',
-        error?.message
-      );
-    }
-    throw new AdminApiError(
-      error?.message || 'Unable to generate secure signed URL for payment proof.',
-      'STORAGE_ERROR',
-      error?.message
-    );
-  }
-
-  try {
-    const parsed = new URL(data.signedUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new Error('Invalid URL protocol');
-    }
-  } catch {
-    throw new AdminApiError('Received an invalid signed URL from Supabase Storage.', 'STORAGE_ERROR');
-  }
-
-  return data.signedUrl;
-}
-
-function resolveStatusValueCandidates(
-  decision: 'verified' | 'rejected',
-  sampleRawStatus: string
-): string[] {
-  const isUpper = sampleRawStatus && sampleRawStatus === sampleRawStatus.toUpperCase();
-  if (decision === 'verified') {
-    return isUpper
-      ? ['VERIFIED', 'verified', 'confirmed', 'CONFIRMED', 'approved', 'paid']
-      : ['verified', 'VERIFIED', 'confirmed', 'CONFIRMED', 'approved', 'paid'];
-  }
-  return isUpper
-    ? ['REJECTED', 'rejected', 'declined', 'failed']
-    : ['rejected', 'REJECTED', 'declined', 'failed'];
-}
-
-export interface UpdateVerificationParams {
-  submission: AdminPaymentSubmissionRecord;
-  decision: 'verified' | 'rejected';
-  remarks: string;
-}
-
-export interface UpdateVerificationOutcome {
-  submissionUpdated: boolean;
-  registrationSynced: boolean;
-  warning?: string;
-}
-
-export async function updatePaymentVerificationStatus({
-  submission,
-  decision,
-  remarks,
-}: UpdateVerificationParams): Promise<UpdateVerificationOutcome> {
-  const admin = await getCurrentVerifiedAdmin();
-  if (!admin) {
-    throw new AdminApiError('Session expired. Please sign in again.', 'UNAUTHENTICATED');
-  }
-
-  const supabase = getSupabaseClient();
-  const nowIso = new Date().toISOString();
-  const trimmedRemarks = remarks.trim();
-
-  if (submission.registrationId) {
-    if (await hasSuccessfulCashfreePayment(submission.registrationId)) {
-      throw new AdminApiError(
-        'Cashfree already confirmed this registration. Its UPI proof cannot be approved or rejected.',
-        'ALREADY_VERIFIED'
-      );
-    }
-  }
-
-  const statusCol =
-    detectExistingColumn(submission.raw, ['verification_status', 'status', 'payment_status']) ??
-    'status';
-  const remarksCol = detectExistingColumn(submission.raw, [
-    'admin_remarks',
-    'remarks',
-    'reviewer_notes',
-    'notes',
-  ]);
-  const verifiedByCol = detectExistingColumn(submission.raw, ['verified_by', 'reviewed_by']);
-  const verifiedAtCol = detectExistingColumn(submission.raw, ['verified_at', 'reviewed_at']);
-  const updatedAtCol = detectExistingColumn(submission.raw, ['updated_at']);
-
-  const statusCandidates = resolveStatusValueCandidates(decision, submission.rawStatus);
-  let lastError: { code?: string; message?: string } | null = null;
-  let updatedSubmissionRow: Record<string, unknown> | null = null;
-
-  for (const statusValue of statusCandidates) {
-    const payload: Record<string, unknown> = {
-      [statusCol]: statusValue,
-    };
-
-    if (remarksCol) {
-      payload[remarksCol] = trimmedRemarks || null;
-    }
-    if (verifiedByCol) {
-      payload[verifiedByCol] = admin.uuid;
-    }
-    if (verifiedAtCol) {
-      payload[verifiedAtCol] = nowIso;
-    }
-    if (updatedAtCol) {
-      payload[updatedAtCol] = nowIso;
-    }
-
-    const subIdCol = detectExistingColumn(submission.raw, ['id', 'submission_id']) ?? 'id';
-    const res = await supabase
-      .from('payment_submissions')
-      .update(payload)
-      .eq(subIdCol, submission.id)
-      .select()
-      .maybeSingle();
-
-    if (!res.error) {
-      updatedSubmissionRow = (res.data as Record<string, unknown> | null) ?? null;
-      lastError = null;
-      break;
-    }
-
-    lastError = res.error;
-    if (isRlsOrPermissionError(res.error)) {
-      throw new AdminApiError(
-        'Permission denied: your database RLS policy blocked updating payment_submissions.',
-        'RLS_FORBIDDEN',
-        res.error.message
-      );
-    }
-
-    if (!isConstraintOrEnumError(res.error)) {
-      throw new AdminApiError(
-        `Unable to update payment submission: ${res.error.message}`,
-        'QUERY_ERROR',
-        res.error.message
-      );
-    }
-  }
-
-  if (lastError) {
-    throw new AdminApiError(
-      `Database rejected verification status value: ${lastError.message}`,
-      'QUERY_ERROR',
-      lastError.message
-    );
-  }
-
-  if (!updatedSubmissionRow) {
-    throw new AdminApiError(
-      'Update did not modify any row. Verify that an UPDATE RLS policy exists on payment_submissions for admin_users.',
-      'RLS_FORBIDDEN'
-    );
-  }
-
-  // Attempt to sync linked registration row if registrationId is present
-  let registrationSynced = false;
-  let warning: string | undefined;
-
-  if (submission.registrationId) {
-    let regLookup = await supabase
-      .from('registrations')
-      .select('*')
-      .eq('id', submission.registrationId)
-      .maybeSingle();
-
-    if (regLookup.error && isUndefinedColumnError(regLookup.error)) {
-      regLookup = await supabase
-        .from('registrations')
-        .select('*')
-        .eq('registration_id', submission.registrationId)
-        .maybeSingle();
-    }
-
-    if (!regLookup.error && regLookup.data) {
-      const regRow = regLookup.data as Record<string, unknown>;
-      const regIdCol = detectExistingColumn(regRow, ['id', 'registration_id']) ?? 'id';
-      const regStatusCol = detectExistingColumn(regRow, [
-        'payment_status',
-        'status',
-        'verification_status',
-      ]);
-
-      if (regStatusCol) {
-        const regRemarksCol = detectExistingColumn(regRow, ['admin_remarks', 'remarks', 'notes']);
-        const regVerifiedAtCol = detectExistingColumn(regRow, ['verified_at', 'reviewed_at']);
-        const regVerifiedByCol = detectExistingColumn(regRow, ['verified_by', 'reviewed_by']);
-        const regUpdatedAtCol = detectExistingColumn(regRow, ['updated_at']);
-        const regSample = pickString(regRow, [regStatusCol], submission.rawStatus);
-        const regCandidates = resolveStatusValueCandidates(decision, regSample);
-
-        for (const regStatusVal of regCandidates) {
-          const regPayload: Record<string, unknown> = {
-            [regStatusCol]: regStatusVal,
-          };
-          if (regRemarksCol) regPayload[regRemarksCol] = trimmedRemarks || null;
-          if (regVerifiedAtCol) regPayload[regVerifiedAtCol] = nowIso;
-          if (regVerifiedByCol) regPayload[regVerifiedByCol] = admin.uuid;
-          if (regUpdatedAtCol) regPayload[regUpdatedAtCol] = nowIso;
-
-          const regUpdate = await supabase
-            .from('registrations')
-            .update(regPayload)
-            .eq(regIdCol, submission.registrationId)
-            .select()
-            .maybeSingle();
-
-          if (!regUpdate.error && regUpdate.data) {
-            registrationSynced = true;
-            break;
-          }
-          if (regUpdate.error && !isConstraintOrEnumError(regUpdate.error)) {
-            if (isRlsOrPermissionError(regUpdate.error)) {
-              warning =
-                'Payment submission updated, but registrations table lacks an admin UPDATE RLS policy (unless synced automatically by a database trigger).';
-            }
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  return {
-    submissionUpdated: true,
-    registrationSynced,
-    warning,
-  };
-}
-
 function sanitizeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
   // Prevent CSV formula injection in spreadsheet software
@@ -1385,7 +1083,7 @@ export function exportRegistrationsCsv(records: AdminRegistrationRecord[], filen
     'Emergency Contact',
     'Amount (INR)',
     'Payment Status',
-    'UTR / Transaction ID',
+    'Payment Ref / Order ID',
     'Admin Remarks',
     'Verified At',
     'Registration Date',
@@ -1411,7 +1109,7 @@ export function exportRegistrationsCsv(records: AdminRegistrationRecord[], filen
     rec.emergencyContactNumber,
     rec.amountInr,
     rec.paymentStatus.toUpperCase(),
-    rec.utr,
+    rec.cashfreePaymentId || rec.cashfreeOrderId || rec.utr,
     rec.adminRemarks,
     rec.verifiedAt ?? '',
     rec.createdAt,

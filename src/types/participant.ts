@@ -4,12 +4,13 @@ export type ParticipantPaymentStatusCode =
   | 'payment_pending'
   | 'proof_submitted'
   | 'verified'
+  | 'failed'
   | 'rejected';
 
 export interface ParticipantPaymentHistoryItem {
   id: string;
   submittedAt: string;
-  paymentMethod: 'UPI';
+  paymentMethod: 'UPI' | 'Cashfree';
   amountSubmittedInr: number;
   utr: string;
   proofFileName: string;
@@ -51,6 +52,7 @@ export interface ParticipantRegistrationItem {
   paymentStatusLabel: string;
   ticketStatusLabel: string;
   rejectionReason: string | null;
+  canRetryPayment: boolean;
   canResubmitProof: boolean;
   ticket: ParticipantConfirmedTicketInfo | null;
   paymentHistory: ParticipantPaymentHistoryItem[];

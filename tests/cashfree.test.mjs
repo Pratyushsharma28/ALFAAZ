@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -15,6 +16,7 @@ const SUPABASE_URL = 'http://' + '127.0.0.1:54321';
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
 let handler;
+let webhookHandler;
 let tempDir;
 let scenario;
 
@@ -46,6 +48,27 @@ async function mockedFetch(input, init = {}) {
 
     if (url.pathname === '/rest/v1/cashfree_orders' && method === 'PATCH') {
       scenario.databaseUpdates.push(JSON.parse(init.body || '{}'));
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === '/rest/v1/registrations' && method === 'GET') {
+      return jsonResponse({
+        id: REGISTRATION_ID,
+        registration_code: 'ALF-1001',
+        registration_type: 'PARTICIPANT',
+        full_name: 'Mock Participant',
+        email: 'mock@example.com',
+        entry_type: 'couple',
+        amount_inr: 149,
+        payment_status: 'pending',
+        verified_at: null,
+        ticket_id: null,
+        updated_at: null,
+      });
+    }
+
+    if (url.pathname === '/rest/v1/registrations' && method === 'PATCH') {
+      scenario.registrationUpdates.push(JSON.parse(init.body || '{}'));
       return new Response(null, { status: 204 });
     }
 
@@ -117,11 +140,45 @@ async function invoke(url = `/api/payments/cashfree/status?order_id=${ORDER_ID}`
   }
 }
 
+async function invokeWebhook(rawBody, { timestamp, signature, method = 'POST' } = {}) {
+  const server = http.createServer((req, res) => {
+    Promise.resolve(webhookHandler(req, res)).catch((error) => {
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: error.message }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (timestamp !== undefined) headers['x-webhook-timestamp'] = timestamp;
+    if (signature !== undefined) headers['x-webhook-signature'] = signature;
+
+    const response = await originalFetch(
+      `http://127.0.0.1:${server.address().port}/api/payments/cashfree/webhook`,
+      {
+        method,
+        headers,
+        body: method === 'POST' ? rawBody : undefined,
+      }
+    );
+    return {
+      status: response.status,
+      json: await response.json(),
+    };
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 function resetScenario(overrides = {}) {
   scenario = {
     orderStatus: 'ACTIVE',
     payments: [],
     databaseUpdates: [],
+    registrationUpdates: [],
     cashfreeCalls: [],
     cashfreeHosts: [],
     orderFailure: false,
@@ -145,6 +202,7 @@ before(async () => {
     '--strict',
     '--outDir', tempDir,
     path.join(ROOT, 'server/api-handlers/payments/cashfree/status.ts'),
+    path.join(ROOT, 'server/api-handlers/payments/cashfree/webhook.ts'),
   ], { cwd: ROOT, stdio: 'pipe' });
 
   process.env.SUPABASE_URL = SUPABASE_URL;
@@ -152,6 +210,7 @@ before(async () => {
   process.env.CASHFREE_ENV = 'TEST';
   process.env.CASHFREE_APP_ID = 'mock-app-id';
   process.env.CASHFREE_SECRET_KEY = 'mock-secret-key';
+  process.env.TICKET_SIGNING_SECRET = 'test-signing-secret-for-cashfree-suite';
 
   globalThis.fetch = mockedFetch;
 
@@ -159,6 +218,11 @@ before(async () => {
     pathToFileURL(path.join(tempDir, 'server/api-handlers/payments/cashfree/status.js')).href
   );
   handler = module.default;
+
+  const webhookModule = await import(
+    pathToFileURL(path.join(tempDir, 'server/api-handlers/payments/cashfree/webhook.js')).href
+  );
+  webhookHandler = webhookModule.default;
 });
 
 after(async () => {
@@ -192,6 +256,10 @@ test('1. Successful Cashfree payment is confirmed and saved as PAID', async () =
   assert.equal(scenario.databaseUpdates.length, 1);
   assert.equal(scenario.databaseUpdates[0].payment_status, 'PAID');
   assert.equal(scenario.databaseUpdates[0].cf_payment_id, 'mock-payment-123');
+  assert.ok(result.json.ticket?.ticketId);
+  assert.ok(result.json.ticket?.qrVerificationUrl);
+  assert.equal(scenario.registrationUpdates.length, 1);
+  assert.equal(scenario.registrationUpdates[0].payment_status, 'verified');
 });
 
 test('2. Pending Cashfree payment remains pending and is not marked PAID', async () => {
@@ -271,4 +339,85 @@ test('7. LIVE environment uses the Cashfree production API host', async () => {
   } finally {
     process.env.CASHFREE_ENV = 'TEST';
   }
+});
+
+test('8. Failed or expired Cashfree payment returns failed with retry enabled and no ticket', async () => {
+  resetScenario({
+    orderStatus: 'EXPIRED',
+    payments: [successfulPayment({ payment_status: 'FAILED' })],
+  });
+
+  const result = await invoke();
+
+  assert.equal(result.status, 200);
+  assert.equal(result.json.status, 'failed');
+  assert.equal(result.json.canRetry, true);
+  assert.equal(result.json.ticket, undefined);
+  assert.equal(scenario.databaseUpdates.length, 1);
+  assert.equal(scenario.databaseUpdates[0].payment_status, 'FAILED');
+  assert.equal(scenario.registrationUpdates.length, 0);
+});
+
+test('9. Cancelled or dropped Cashfree payment returns cancelled with retry enabled and no ticket', async () => {
+  resetScenario({
+    orderStatus: 'ACTIVE',
+    payments: [successfulPayment({ payment_status: 'USER_DROPPED' })],
+  });
+
+  const result = await invoke();
+
+  assert.equal(result.status, 200);
+  assert.equal(result.json.status, 'cancelled');
+  assert.equal(result.json.canRetry, true);
+  assert.equal(result.json.ticket, undefined);
+  assert.equal(scenario.databaseUpdates.length, 1);
+  assert.equal(scenario.databaseUpdates[0].payment_status, 'CANCELLED');
+  assert.equal(scenario.registrationUpdates.length, 0);
+});
+
+test('10. Cashfree webhook validates HMAC-SHA256 signature and rejects tampered/missing signatures', async () => {
+  const payload = JSON.stringify({
+    type: 'PAYMENT_SUCCESS_WEBHOOK',
+    data: {
+      order: {
+        order_id: ORDER_ID,
+      },
+    },
+  });
+  const timestamp = '1732900000123';
+  const validSignature = createHmac('sha256', process.env.CASHFREE_SECRET_KEY)
+    .update(`${timestamp}${payload}`)
+    .digest('base64');
+
+  // Missing signature fails with 401
+  resetScenario({ orderStatus: 'PAID', payments: [successfulPayment()] });
+  const missingSig = await invokeWebhook(payload, { timestamp });
+  assert.equal(missingSig.status, 401);
+  assert.equal(missingSig.json.error, 'INVALID_WEBHOOK_SIGNATURE');
+  assert.equal(scenario.databaseUpdates.length, 0);
+
+  // Tampered signature fails with 401
+  const tamperedSig = await invokeWebhook(payload, {
+    timestamp,
+    signature: 'tampered-invalid-signature==',
+  });
+  assert.equal(tamperedSig.status, 401);
+  assert.equal(tamperedSig.json.error, 'INVALID_WEBHOOK_SIGNATURE');
+  assert.equal(scenario.databaseUpdates.length, 0);
+
+  // Valid signature succeeds and syncs PAID status
+  const validRes = await invokeWebhook(payload, {
+    timestamp,
+    signature: validSignature,
+  });
+  assert.equal(validRes.status, 200);
+  assert.deepEqual(validRes.json, {
+    received: true,
+    orderId: ORDER_ID,
+    status: 'confirmed',
+  });
+  assert.equal(scenario.databaseUpdates.length, 1);
+  assert.equal(scenario.databaseUpdates[0].payment_status, 'PAID');
+  assert.equal(scenario.registrationUpdates.length, 1);
+  assert.equal(scenario.registrationUpdates[0].payment_status, 'verified');
 });

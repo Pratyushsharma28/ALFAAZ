@@ -5,22 +5,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CreditCard,
   Download,
   Eye,
-  FileSearch,
   IndianRupee,
   Mic2,
   QrCode,
   RotateCcw,
   Search,
-  ShieldAlert,
   ShieldCheck,
   Ticket,
   Users,
   XCircle,
 } from 'lucide-react';
 import {
-  AdminPaymentSubmissionRecord,
+  AdminCashfreePaymentStatus,
   AdminRegistrationRecord,
   AdminScopedSectionData,
   CanonicalPaymentStatus,
@@ -54,7 +53,6 @@ interface AdminSegmentedWorkspaceProps {
   errorMessage: string | null;
   onRetry: () => void;
   onSelectRegistration: (reg: AdminRegistrationRecord) => void;
-  onInspectSubmission: (sub: AdminPaymentSubmissionRecord) => void;
   onExportCsv: (records: AdminRegistrationRecord[], filenamePrefix: string) => void;
 }
 
@@ -74,11 +72,11 @@ const TICKET_STATUS_META: Record<
     badgeClass: 'border-[#00E5FF]/50 bg-[#00E5FF]/10 text-[#00E5FF]',
   },
   pending: {
-    label: 'Awaiting Verification',
+    label: 'Payment Pending',
     badgeClass: 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]',
   },
   rejected: {
-    label: 'Payment Rejected',
+    label: 'Payment Failed',
     badgeClass: 'border-[#FF1744]/40 bg-[#FF1744]/10 text-[#FF1744]',
   },
   revoked: {
@@ -96,7 +94,6 @@ export function AdminSegmentedWorkspace({
   errorMessage,
   onRetry,
   onSelectRegistration,
-  onInspectSubmission,
   onExportCsv,
 }: AdminSegmentedWorkspaceProps) {
   const isAudience = sectionType === 'AUDIENCE';
@@ -111,8 +108,8 @@ export function AdminSegmentedWorkspace({
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  // Payment verification queue controls
-  const [payStatusFilter, setPayStatusFilter] = useState<'all' | CanonicalPaymentStatus>('all');
+  // Cashfree payment filter controls
+  const [payStatusFilter, setPayStatusFilter] = useState<'all' | AdminCashfreePaymentStatus>('all');
   const [paySearch, setPaySearch] = useState('');
 
   // Defensive strict filter guarantee — only ever process matching registrationType
@@ -120,11 +117,19 @@ export function AdminSegmentedWorkspace({
     () => sectionData.registrations.filter((r) => r.registrationType === sectionType),
     [sectionData.registrations, sectionType]
   );
-  const submissions = useMemo(
-    () => sectionData.submissions.filter((s) => s.registrationType === sectionType),
-    [sectionData.submissions, sectionType]
+  const cashfreePayments = useMemo(
+    () => sectionData.cashfreePayments.filter((p) => p.registrationType === sectionType),
+    [sectionData.cashfreePayments, sectionType]
   );
-  const { stats, submissionsByRegId } = sectionData;
+  const registrationByIdOrCode = useMemo(() => {
+    const map = new Map<string, AdminRegistrationRecord>();
+    for (const reg of registrations) {
+      if (reg.id) map.set(reg.id, reg);
+      if (reg.registrationCode) map.set(reg.registrationCode, reg);
+    }
+    return map;
+  }, [registrations]);
+  const { stats } = sectionData;
 
   const validTicketsForSection = checkinStats
     ? isAudience
@@ -163,6 +168,8 @@ export function AdminSegmentedWorkspace({
         reg.teamOrIndividualName,
         reg.participantNames,
         reg.teamLeaderName,
+        reg.cashfreeOrderId ?? '',
+        reg.cashfreePaymentId ?? '',
         reg.utr,
         reg.categoriesDisplay,
       ]
@@ -213,27 +220,41 @@ export function AdminSegmentedWorkspace({
     setCurrentPage(1);
   };
 
-  const filteredSubmissions = useMemo(() => {
+  const cashfreeCounts = useMemo(
+    () => ({
+      all: cashfreePayments.length,
+      paid: cashfreePayments.filter((p) => p.status === 'paid').length,
+      pending: cashfreePayments.filter((p) => p.status === 'pending').length,
+      failed: cashfreePayments.filter((p) => p.status === 'failed').length,
+    }),
+    [cashfreePayments]
+  );
+
+  const filteredCashfreePayments = useMemo(() => {
     const q = paySearch.trim().toLowerCase();
-    return submissions.filter((sub) => {
-      if (payStatusFilter !== 'all' && sub.status !== payStatusFilter) return false;
+    return cashfreePayments.filter((payment) => {
+      if (payStatusFilter !== 'all' && payment.status !== payStatusFilter) return false;
       if (!q) return true;
+      const linkedReg =
+        registrationByIdOrCode.get(payment.registrationId) ??
+        registrationByIdOrCode.get(payment.registrationCode);
       const haystack = [
-        sub.registrationCode,
-        sub.registrationId,
-        sub.participantName,
-        sub.teamOrIndividualName,
-        sub.email,
-        sub.mobileNumber,
-        sub.collegeName,
-        sub.utr,
-        sub.adminRemarks,
+        payment.orderId,
+        payment.cfPaymentId,
+        payment.registrationCode,
+        payment.registrationId,
+        payment.participantName,
+        payment.paymentMethod,
+        payment.rawPaymentStatus,
+        linkedReg?.email ?? '',
+        linkedReg?.mobileNumber ?? '',
+        linkedReg?.collegeName ?? '',
       ]
         .join(' ')
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [submissions, payStatusFilter, paySearch]);
+  }, [cashfreePayments, payStatusFilter, paySearch, registrationByIdOrCode]);
 
   if (errorMessage && registrations.length === 0) {
     return (
@@ -281,12 +302,12 @@ export function AdminSegmentedWorkspace({
               </span>
             </div>
             <h2 className="mt-1.5 font-display text-3xl font-black tracking-tight text-[#EAE7E0] uppercase">
-              {isAudience ? 'Audience Passes & Verification' : 'Participant Passes & Verification'}
+              {isAudience ? 'Audience Passes & Payments' : 'Participant Passes & Payments'}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-[#EAE7E0]/65">
               {isAudience
-                ? `Dedicated management for ₹${AUDIENCE_PASS_FEE_INR} Watch-Only Audience registrations (1 person, non-performing admission), UPI payment approvals, and audience ticket status.`
-                : 'Dedicated management for performing Participant registrations across Individual (₹99), Couple (₹149), and Group (₹199) tiers, payment approvals, and stage ticket status.'}
+                ? `Dedicated management for ₹${AUDIENCE_PASS_FEE_INR} Watch-Only Audience registrations (1 person, non-performing admission), Cashfree payments, and audience ticket status.`
+                : 'Dedicated management for performing Participant registrations across Individual (₹99), Couple (₹149), and Group (₹199) tiers, Cashfree payments, and stage ticket status.'}
             </p>
           </div>
 
@@ -342,7 +363,7 @@ export function AdminSegmentedWorkspace({
               {stats.pendingCount}
             </p>
             <p className="mt-1 font-mono-num text-[11px] text-[#EAE7E0]/50">
-              {stats.pendingSubmissionCount} proof{stats.pendingSubmissionCount === 1 ? '' : 's'} in queue
+              Awaiting Cashfree payment
             </p>
           </div>
 
@@ -463,8 +484,8 @@ export function AdminSegmentedWorkspace({
           >
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
-              {isAudience ? 'Audience Payment Verification' : 'Participant Payment Verification'} (
-              {stats.pendingSubmissionCount} pending / {submissions.length})
+              {isAudience ? 'Audience Cashfree Payments' : 'Participant Cashfree Payments'} (
+              {cashfreeCounts.paid} paid / {cashfreePayments.length})
             </span>
           </button>
         </div>
@@ -492,7 +513,7 @@ export function AdminSegmentedWorkspace({
                     setRegSearch(e.target.value);
                     setCurrentPage(1);
                   }}
-                  placeholder={`Search ${isAudience ? 'audience' : 'participant'} name, ticket ID, reg code, UTR...`}
+                  placeholder={`Search ${isAudience ? 'audience' : 'participant'} name, ticket ID, reg code, order ID...`}
                   aria-label={`Search ${isAudience ? 'audience' : 'participant'} registrations`}
                   className="min-h-[40px] w-full border border-[#EAE7E0]/18 bg-[#050505] pr-3 pl-9 text-xs text-[#EAE7E0] placeholder-[#EAE7E0]/40 focus:border-[#00E5FF] focus:outline-none"
                 />
@@ -542,9 +563,9 @@ export function AdminSegmentedWorkspace({
                 className="min-h-[40px] border border-[#EAE7E0]/18 bg-[#050505] px-3 text-xs text-[#EAE7E0] focus:border-[#00E5FF] focus:outline-none"
               >
                 <option value="all">All Statuses</option>
-                <option value="pending">Pending Verification</option>
+                <option value="pending">Payment Pending</option>
                 <option value="verified">Verified / Paid</option>
-                <option value="rejected">Rejected</option>
+                <option value="rejected">Failed / Rejected</option>
               </select>
 
               <select
@@ -609,17 +630,18 @@ export function AdminSegmentedWorkspace({
                         {isAudience ? 'Pass & Fee' : 'Tier & Categories'}
                       </th>
                       <th className="px-4 py-3 font-medium">Ticket Info</th>
-                      <th className="px-4 py-3 font-medium">Payment Status & UTR</th>
+                      <th className="px-4 py-3 font-medium">Payment Status & Ref</th>
                       <th className="px-4 py-3 text-right font-medium">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EAE7E0]/8">
                     {paginatedRegistrations.map((reg) => {
-                      const linkedSub =
-                        submissionsByRegId.get(reg.id) ??
-                        submissionsByRegId.get(reg.registrationCode);
                       const statusMeta = PAYMENT_STATUS_META[reg.paymentStatus];
                       const entryMeta = ENTRY_TYPE_META[reg.entryType];
+                      const paymentRef =
+                        reg.cashfreePaymentId ||
+                        reg.cashfreeOrderId ||
+                        (reg.utr && reg.utr !== '—' ? reg.utr : 'Awaiting Cashfree');
                       const ticketInfo =
                         ticketStatusByRegId.get(reg.id) ??
                         ticketStatusByRegId.get(reg.registrationCode);
@@ -716,7 +738,7 @@ export function AdminSegmentedWorkspace({
                                 ? ticketInfo.ticketId
                                 : reg.paymentStatus === 'verified'
                                   ? 'Issued'
-                                  : 'Locked until verified'}
+                                  : 'Locked until paid'}
                             </div>
                             {ticketInfo?.checkedInAt && (
                               <div className="mt-0.5 font-mono-num text-[10px] text-[#C8F36B]">
@@ -739,7 +761,7 @@ export function AdminSegmentedWorkspace({
                               {statusMeta.label}
                             </span>
                             <div className="mt-1 font-mono-num text-[11px] text-[#EAE7E0]/65">
-                              UTR: {reg.utr}
+                              Ref: {paymentRef}
                             </div>
                           </td>
 
@@ -753,16 +775,6 @@ export function AdminSegmentedWorkspace({
                                 <Eye className="h-3 w-3" aria-hidden="true" />
                                 <span>Details</span>
                               </button>
-
-                              {linkedSub && (
-                                <button
-                                  type="button"
-                                  onClick={() => onInspectSubmission(linkedSub)}
-                                  className="inline-flex min-h-[32px] cursor-pointer items-center border border-[#FF1744]/50 bg-[#FF1744]/10 px-2.5 py-1 text-[11px] font-semibold text-[#FF1744] transition-colors hover:bg-[#FF1744] hover:text-[#EAE7E0]"
-                                >
-                                  Verify
-                                </button>
-                              )}
                             </div>
                           </td>
                         </tr>
@@ -775,11 +787,12 @@ export function AdminSegmentedWorkspace({
               {/* Mobile & Tablet Cards */}
               <div className="space-y-3 lg:hidden">
                 {paginatedRegistrations.map((reg) => {
-                  const linkedSub =
-                    submissionsByRegId.get(reg.id) ??
-                    submissionsByRegId.get(reg.registrationCode);
                   const statusMeta = PAYMENT_STATUS_META[reg.paymentStatus];
                   const entryMeta = ENTRY_TYPE_META[reg.entryType];
+                  const paymentRef =
+                    reg.cashfreePaymentId ||
+                    reg.cashfreeOrderId ||
+                    (reg.utr && reg.utr !== '—' ? reg.utr : 'Awaiting Cashfree');
                   const ticketInfo =
                     ticketStatusByRegId.get(reg.id) ??
                     ticketStatusByRegId.get(reg.registrationCode);
@@ -850,7 +863,7 @@ export function AdminSegmentedWorkspace({
                           {reg.collegeName} · {reg.city}
                         </p>
                         <p className="mt-0.5 font-mono-num">
-                          {reg.mobileNumber} · UTR: {reg.utr}
+                          {reg.mobileNumber} · Ref: {paymentRef}
                         </p>
                       </div>
 
@@ -870,15 +883,6 @@ export function AdminSegmentedWorkspace({
                             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Details</span>
                           </button>
-                          {linkedSub && (
-                            <button
-                              type="button"
-                              onClick={() => onInspectSubmission(linkedSub)}
-                              className="inline-flex min-h-[36px] cursor-pointer items-center border border-[#FF1744]/50 bg-[#FF1744]/10 px-3 py-1 text-xs font-semibold text-[#FF1744]"
-                            >
-                              Verify
-                            </button>
-                          )}
                         </div>
                       </div>
                     </article>
@@ -934,21 +938,21 @@ export function AdminSegmentedWorkspace({
         </section>
       )}
 
-      {/* SUB-TAB 2: Scoped Payment Verification Queue */}
+      {/* SUB-TAB 2: Scoped Cashfree Payments */}
       {subTab === 'payments' && (
-        <section aria-label="Section payment verification" className="space-y-4">
+        <section aria-label="Section Cashfree payments" className="space-y-4">
           <div className="flex flex-col gap-3 border border-[#EAE7E0]/12 bg-[#0B0B0D] p-4 md:flex-row md:items-center md:justify-between">
             <div
               className="flex flex-wrap items-center gap-1.5"
               role="tablist"
-              aria-label="Section payment status filter"
+              aria-label="Section Cashfree payment status filter"
             >
               {(
                 [
-                  { id: 'all', label: `All (${submissions.length})` },
-                  { id: 'pending', label: `Pending (${stats.pendingSubmissionCount})` },
-                  { id: 'verified', label: `Verified (${stats.verifiedSubmissionCount})` },
-                  { id: 'rejected', label: `Rejected (${stats.rejectedSubmissionCount})` },
+                  { id: 'all', label: `All (${cashfreeCounts.all})` },
+                  { id: 'paid', label: `Paid (${cashfreeCounts.paid})` },
+                  { id: 'pending', label: `Pending (${cashfreeCounts.pending})` },
+                  { id: 'failed', label: `Failed (${cashfreeCounts.failed})` },
                 ] as const
               ).map((tab) => {
                 const active = payStatusFilter === tab.id;
@@ -961,7 +965,7 @@ export function AdminSegmentedWorkspace({
                     onClick={() => setPayStatusFilter(tab.id)}
                     className={`min-h-[36px] cursor-pointer border px-3 py-1.5 font-mono-num text-xs font-semibold whitespace-nowrap transition-colors ${
                       active
-                        ? 'border-[#FF1744] bg-[#FF1744] text-[#EAE7E0]'
+                        ? 'border-[#00E5FF] bg-[#00E5FF] text-[#050505]'
                         : 'border-[#EAE7E0]/15 bg-[#050505] text-[#EAE7E0]/75 hover:border-[#EAE7E0]/40 hover:text-[#EAE7E0]'
                     }`}
                   >
@@ -972,9 +976,9 @@ export function AdminSegmentedWorkspace({
             </div>
 
             <div className="flex items-center gap-3">
-              <div className="hidden items-center gap-1.5 border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#F59E0B] xl:inline-flex">
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Manual verification required</span>
+              <div className="hidden items-center gap-1.5 border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2.5 py-1.5 text-[11px] text-[#00E5FF] xl:inline-flex">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Verified via Cashfree API</span>
               </div>
 
               <div className="relative w-full md:w-72">
@@ -986,15 +990,15 @@ export function AdminSegmentedWorkspace({
                   type="search"
                   value={paySearch}
                   onChange={(e) => setPaySearch(e.target.value)}
-                  placeholder="Search UTR, name, code, college..."
-                  aria-label={`Search ${isAudience ? 'audience' : 'participant'} payment submissions`}
+                  placeholder="Search order ID, payment ID, name, code..."
+                  aria-label={`Search ${isAudience ? 'audience' : 'participant'} Cashfree payments`}
                   className="min-h-[38px] w-full border border-[#EAE7E0]/18 bg-[#050505] pr-3 pl-9 text-xs text-[#EAE7E0] placeholder-[#EAE7E0]/40 focus:border-[#00E5FF] focus:outline-none"
                 />
               </div>
             </div>
           </div>
 
-          {isLoading && submissions.length === 0 ? (
+          {isLoading && cashfreePayments.length === 0 ? (
             <div className="space-y-3">
               {Array.from({ length: 3 }).map((_, idx) => (
                 <div
@@ -1003,117 +1007,115 @@ export function AdminSegmentedWorkspace({
                 />
               ))}
             </div>
-          ) : filteredSubmissions.length === 0 ? (
+          ) : filteredCashfreePayments.length === 0 ? (
             <div className="border border-[#EAE7E0]/12 bg-[#0B0B0D] px-6 py-12 text-center">
               <p className="font-display text-2xl font-bold text-[#EAE7E0] uppercase">
-                {submissions.length === 0
-                  ? `No ${isAudience ? 'Audience' : 'Participant'} Payment Proofs Yet`
-                  : 'No Matching Submissions'}
+                {cashfreePayments.length === 0
+                  ? `No ${isAudience ? 'Audience' : 'Participant'} Cashfree Payments Yet`
+                  : 'No Matching Orders'}
               </p>
               <p className="mx-auto mt-2 max-w-md text-xs text-[#EAE7E0]/60">
-                {submissions.length === 0
-                  ? `Uploaded UPI screenshots for ${isAudience ? 'Audience (₹59)' : 'Participant'} registrations will appear here.`
+                {cashfreePayments.length === 0
+                  ? `Cashfree checkout orders for ${isAudience ? 'Audience (₹59)' : 'Participant'} registrations will appear here.`
                   : 'Try switching status tabs or clearing your search query.'}
               </p>
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredSubmissions.map((sub) => {
-                const statusMeta = PAYMENT_STATUS_META[sub.status];
-                const entryMeta = ENTRY_TYPE_META[sub.entryType];
+              {filteredCashfreePayments.map((payment) => {
+                const isPaid = payment.status === 'paid';
+                const isFailed = payment.status === 'failed';
+                const badgeClass = isPaid
+                  ? 'border-[#C8F36B]/40 bg-[#C8F36B]/10 text-[#C8F36B]'
+                  : isFailed
+                    ? 'border-[#FF1744]/40 bg-[#FF1744]/10 text-[#FF1744]'
+                    : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]';
+                const linkedReg =
+                  registrationByIdOrCode.get(payment.registrationId) ??
+                  registrationByIdOrCode.get(payment.registrationCode);
 
                 return (
                   <article
-                    key={sub.id}
+                    key={payment.id || payment.orderId}
                     className="flex flex-col justify-between gap-4 border border-[#EAE7E0]/12 bg-[#0B0B0D] p-5 transition-colors hover:border-[#EAE7E0]/25 lg:flex-row lg:items-center"
                   >
                     <div className="min-w-0 flex-1 space-y-2">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <span
-                          className={`inline-flex items-center gap-1.5 border px-2 py-0.5 text-[11px] font-semibold ${statusMeta.borderClass} ${statusMeta.textClass}`}
+                          className={`inline-flex items-center gap-1.5 border px-2 py-0.5 text-[11px] font-semibold uppercase ${badgeClass}`}
                         >
-                          {sub.status === 'verified' ? (
+                          {isPaid ? (
                             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                          ) : sub.status === 'rejected' ? (
+                          ) : isFailed ? (
                             <XCircle className="h-3 w-3" aria-hidden="true" />
                           ) : (
                             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                           )}
-                          {statusMeta.label}
+                          {payment.rawPaymentStatus || payment.status}
                         </span>
 
                         <span className="font-mono-num text-xs text-[#00E5FF]">
-                          {sub.registrationCode || sub.registrationId || sub.id}
+                          {payment.registrationCode || payment.registrationId || '—'}
                         </span>
 
-                        <span
-                          className={`text-xs font-semibold ${
-                            isAudience ? 'text-[#00E5FF]' : entryMeta.accentClass
-                          }`}
-                        >
-                          {isAudience ? 'Audience Pass' : entryMeta.label} ·{' '}
-                          <span className="font-mono-num">{formatInr(sub.amountInr)}</span>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#EAE7E0]">
+                          <CreditCard className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+                          <span>
+                            Cashfree{payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}
+                          </span>
+                          <span className="font-mono-num text-[#C8F36B]">
+                            · {formatInr(payment.amountInr)}
+                          </span>
                         </span>
                       </div>
 
                       <div>
                         <h3 className="text-base font-bold text-[#EAE7E0]">
-                          {sub.participantName}
-                          {!isAudience &&
-                          sub.teamOrIndividualName &&
-                          sub.teamOrIndividualName !== '—'
-                            ? ` (${sub.teamOrIndividualName})`
-                            : ''}
+                          {payment.participantName}
                         </h3>
-                        <p className="mt-0.5 text-xs text-[#EAE7E0]/65">
-                          {sub.email} · <span className="font-mono-num">{sub.mobileNumber}</span> ·{' '}
-                          {sub.collegeName}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
-                        <span>
-                          <span className="text-[#EAE7E0]/55">UTR: </span>
-                          <span className="font-mono-num font-semibold text-[#C8F36B]">
-                            {sub.utr}
-                          </span>
-                        </span>
-                        <span>
-                          <span className="text-[#EAE7E0]/55">Submitted: </span>
-                          <span className="font-mono-num text-[#EAE7E0]/85">
-                            {formatDateTime(sub.submittedAt)}
-                          </span>
-                        </span>
-                        {sub.verifiedAt && (
-                          <span>
-                            <span className="text-[#EAE7E0]/55">Reviewed: </span>
-                            <span className="font-mono-num text-[#EAE7E0]/85">
-                              {formatDateTime(sub.verifiedAt)}
-                            </span>
-                          </span>
+                        {linkedReg && (
+                          <p className="mt-0.5 text-xs text-[#EAE7E0]/65">
+                            {linkedReg.email} ·{' '}
+                            <span className="font-mono-num">{linkedReg.mobileNumber}</span> ·{' '}
+                            {linkedReg.collegeName}
+                          </p>
                         )}
                       </div>
 
-                      {sub.adminRemarks && (
-                        <p className="border-t border-[#EAE7E0]/8 pt-2 text-xs text-[#EAE7E0]/75">
-                          <span className="font-semibold text-[#EAE7E0]/55">Remarks: </span>
-                          {sub.adminRemarks}
-                        </p>
-                      )}
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+                        <span className="break-all">
+                          <span className="text-[#EAE7E0]/55">Order ID: </span>
+                          <span className="font-mono-num text-[#00E5FF]">
+                            {payment.orderId || '—'}
+                          </span>
+                        </span>
+                        <span className="break-all">
+                          <span className="text-[#EAE7E0]/55">CF Payment ID: </span>
+                          <span className="font-mono-num text-[#EAE7E0]">
+                            {payment.cfPaymentId || '—'}
+                          </span>
+                        </span>
+                        <span>
+                          <span className="text-[#EAE7E0]/55">Time: </span>
+                          <span className="font-mono-num text-[#EAE7E0]/85">
+                            {formatDateTime(payment.paymentTime || payment.createdAt)}
+                          </span>
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => onInspectSubmission(sub)}
-                        className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 border border-[#FF1744] bg-[#FF1744] px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54]"
-                      >
-                        <FileSearch className="h-4 w-4" aria-hidden="true" />
-                        <span>
-                          {sub.status === 'pending' ? 'View Proof & Review' : 'View Proof / Update'}
-                        </span>
-                      </button>
-                    </div>
+                    {linkedReg && (
+                      <div className="flex shrink-0 items-center">
+                        <button
+                          type="button"
+                          onClick={() => onSelectRegistration(linkedReg)}
+                          className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 border border-[#EAE7E0]/20 bg-[#050505] px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                        >
+                          <Eye className="h-4 w-4" aria-hidden="true" />
+                          <span>View Registration</span>
+                        </button>
+                      </div>
+                    )}
                   </article>
                 );
               })}

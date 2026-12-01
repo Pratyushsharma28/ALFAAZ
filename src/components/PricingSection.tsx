@@ -431,7 +431,7 @@ export function PricingSection({
                 <span className="text-[#C8F36B] tabular-nums">{activeTier.price}</span>
               </h3>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#EAE7E0]/75">
-                Register your solo act, duo, or crew and upload UPI proof directly on this website.
+                Register your solo act, duo, or crew and complete payment securely via Cashfree Checkout.
               </p>
             </div>
 

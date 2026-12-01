@@ -8,6 +8,7 @@ import paymentProofHandler from './api/registrations/payment-proof.js';
 import paymentStatusHandler from './server/api-handlers/payments/razorpay/status.js';
 import cashfreeCreateOrderHandler from './server/api-handlers/payments/cashfree/create-order.js';
 import cashfreeStatusHandler from './server/api-handlers/payments/cashfree/status.js';
+import cashfreeWebhookHandler from './server/api-handlers/payments/cashfree/webhook.js';
 import participantOtpHandler from './api/participant/auth/request-otp.js';
 import participantRegistrationsHandler from './api/participant/registrations.js';
 import participantResubmitHandler from './api/participant/resubmit-proof.js';
@@ -48,6 +49,10 @@ async function startServer() {
 
   app.all('/api/payments/cashfree/status', (req, res) => {
     void cashfreeStatusHandler(req, res);
+  });
+
+  app.all('/api/payments/cashfree/webhook', (req, res) => {
+    void cashfreeWebhookHandler(req, res);
   });
 
   app.all('/api/participant/auth/request-otp', (req, res) => {

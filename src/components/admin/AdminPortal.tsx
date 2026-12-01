@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
-  AlertTriangle,
+  CreditCard,
   Download,
   ExternalLink,
   LayoutDashboard,
@@ -10,7 +10,6 @@ import {
   Mic2,
   QrCode,
   RefreshCw,
-  ShieldCheck,
   Ticket,
   Users,
   X,
@@ -29,7 +28,6 @@ import { fetchAdminCheckinReport } from '../../services/staffApi';
 import {
   AdminDashboardPayload,
   AdminCashfreePaymentRecord,
-  AdminPaymentSubmissionRecord,
   AdminRegistrationRecord,
   AdminUserRecord,
   CanonicalPaymentStatus,
@@ -48,7 +46,6 @@ import {
 } from './AdminAuthScreens';
 import { AdminOverviewAnalytics } from './AdminOverviewAnalytics';
 import { AdminPaymentVerificationView } from './AdminPaymentVerificationView';
-import { AdminProofViewerModal } from './AdminProofViewerModal';
 import { AdminRegistrationDetailDrawer } from './AdminRegistrationDetailDrawer';
 import { AdminRegistrationsView } from './AdminRegistrationsView';
 import { AdminCheckinsAndStaffView } from './AdminCheckinsAndStaffView';
@@ -86,14 +83,11 @@ export default function AdminPortal() {
   const [checkinReport, setCheckinReport] = useState<AdminCheckInReportPayload | null>(null);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
-  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [realtimeStatus, setRealtimeStatus] =
     useState<RealtimeConnectionStatus>('connecting');
 
   const [selectedRegistration, setSelectedRegistration] =
     useState<AdminRegistrationRecord | null>(null);
-  const [reviewingSubmission, setReviewingSubmission] =
-    useState<AdminPaymentSubmissionRecord | null>(null);
 
   const realtimeDebounceRef = useRef<number | null>(null);
 
@@ -154,7 +148,6 @@ export default function AdminPortal() {
       if (event === 'SIGNED_OUT') {
         setDashboardData(null);
         setSelectedRegistration(null);
-        setReviewingSubmission(null);
         setRealtimeStatus('closed');
         setAuthState((prev) =>
           prev.status === 'access_denied'
@@ -238,11 +231,6 @@ export default function AdminPortal() {
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'payment_submissions' },
-        scheduleRealtimeRefresh
-      )
-      .on(
-        'postgres_changes',
         { event: '*', schema: 'public', table: 'cashfree_orders' },
         scheduleRealtimeRefresh
       )
@@ -294,25 +282,10 @@ export default function AdminPortal() {
     } finally {
       setDashboardData(null);
       setSelectedRegistration(null);
-      setReviewingSubmission(null);
-      setBannerMessage(null);
       setRealtimeStatus('closed');
       setAuthState({ status: 'unauthenticated', errorMessage: null });
     }
   };
-
-  const submissionsByRegId = useMemo(() => {
-    const map = new Map<string, AdminPaymentSubmissionRecord>();
-    for (const sub of dashboardData?.submissions ?? []) {
-      if (sub.registrationId && !map.has(sub.registrationId)) {
-        map.set(sub.registrationId, sub);
-      }
-      if (sub.registrationCode && !map.has(sub.registrationCode)) {
-        map.set(sub.registrationCode, sub);
-      }
-    }
-    return map;
-  }, [dashboardData?.submissions]);
 
   const cashfreePaymentsByRegId = useMemo(() => {
     const map = new Map<string, AdminCashfreePaymentRecord>();
@@ -468,9 +441,9 @@ export default function AdminPortal() {
     },
     {
       id: 'verification',
-      label: 'Payment Verification',
-      icon: ShieldCheck,
-      badge: stats?.pendingCount,
+      label: 'Cashfree Payments',
+      icon: CreditCard,
+      badge: dashboardData?.cashfreePayments.length,
     },
     {
       id: 'checkin',
@@ -610,7 +583,7 @@ export default function AdminPortal() {
                       : activeTab === 'registrations'
                         ? 'Registrations Ledger'
                         : activeTab === 'verification'
-                          ? 'Payment Verification'
+                          ? 'Cashfree Payments'
                           : 'Staff & Check-Ins'}
               </h1>
             </div>
@@ -711,29 +684,6 @@ export default function AdminPortal() {
 
         {/* Main Viewport */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-8 px-4 py-6 sm:px-6 lg:px-8">
-          {bannerMessage && (
-            <div
-              role="status"
-              className="flex items-start justify-between gap-3 border border-[#F59E0B]/45 bg-[#F59E0B]/10 p-4 text-xs text-[#EAE7E0]"
-            >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle
-                  className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]"
-                  aria-hidden="true"
-                />
-                <span>{bannerMessage}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBannerMessage(null)}
-                aria-label="Dismiss notice"
-                className="cursor-pointer text-[#EAE7E0]/70 hover:text-[#EAE7E0]"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
           {activeTab === 'overview' && (
             <motion.div
               initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 10 }}
@@ -764,7 +714,6 @@ export default function AdminPortal() {
                 onOpenRegistrations={handleOpenRegistrations}
                 onOpenVerification={handleOpenVerification}
                 onSelectRegistration={(reg) => setSelectedRegistration(reg)}
-                onInspectSubmission={(sub) => setReviewingSubmission(sub)}
               />
             </motion.div>
           )}
@@ -779,7 +728,6 @@ export default function AdminPortal() {
               errorMessage={dataError}
               onRetry={() => void loadDashboard()}
               onSelectRegistration={(reg) => setSelectedRegistration(reg)}
-              onInspectSubmission={(sub) => setReviewingSubmission(sub)}
               onExportCsv={(records, prefix) => exportRegistrationsCsv(records, prefix)}
             />
           )}
@@ -794,7 +742,6 @@ export default function AdminPortal() {
               errorMessage={dataError}
               onRetry={() => void loadDashboard()}
               onSelectRegistration={(reg) => setSelectedRegistration(reg)}
-              onInspectSubmission={(sub) => setReviewingSubmission(sub)}
               onExportCsv={(records, prefix) => exportRegistrationsCsv(records, prefix)}
             />
           )}
@@ -802,7 +749,6 @@ export default function AdminPortal() {
           {activeTab === 'registrations' && (
             <AdminRegistrationsView
               registrations={dashboardData?.registrations ?? []}
-              submissionsByRegId={submissionsByRegId}
               isLoading={isLoadingData}
               errorMessage={dataError}
               registrationTypeFilter={regTypeFilter}
@@ -811,22 +757,21 @@ export default function AdminPortal() {
               onEntryTypeFilterChange={setRegEntryTypeFilter}
               onRetry={() => void loadDashboard()}
               onSelectRegistration={(reg) => setSelectedRegistration(reg)}
-              onInspectSubmission={(sub) => setReviewingSubmission(sub)}
               onExportCsv={(records) => exportRegistrationsCsv(records)}
             />
           )}
 
           {activeTab === 'verification' && (
             <AdminPaymentVerificationView
-              submissions={dashboardData?.submissions ?? []}
               cashfreePayments={dashboardData?.cashfreePayments ?? []}
+              registrations={dashboardData?.registrations ?? []}
               warnings={dashboardData?.warnings ?? []}
               isLoading={isLoadingData}
               errorMessage={dataError}
               statusFilter={verificationStatusFilter}
               onStatusFilterChange={setVerificationStatusFilter}
               onRetry={() => void loadDashboard()}
-              onInspectSubmission={(sub) => setReviewingSubmission(sub)}
+              onSelectRegistration={(reg) => setSelectedRegistration(reg)}
             />
           )}
 
@@ -841,13 +786,6 @@ export default function AdminPortal() {
       {/* Registration Detail Slide-Over Drawer */}
       <AdminRegistrationDetailDrawer
         registration={selectedRegistration}
-        linkedSubmission={
-          selectedRegistration
-            ? submissionsByRegId.get(selectedRegistration.id) ??
-              submissionsByRegId.get(selectedRegistration.registrationCode) ??
-              null
-            : null
-        }
         linkedCashfreePayment={
           selectedRegistration
             ? cashfreePaymentsByRegId.get(selectedRegistration.id) ??
@@ -863,19 +801,6 @@ export default function AdminPortal() {
             : null
         }
         onClose={() => setSelectedRegistration(null)}
-        onInspectSubmission={(sub) => setReviewingSubmission(sub)}
-      />
-
-      {/* Payment Proof Signed URL Viewer & Verification Modal */}
-      <AdminProofViewerModal
-        submission={reviewingSubmission}
-        onClose={() => setReviewingSubmission(null)}
-        onVerificationSaved={async (warning) => {
-          if (warning) {
-            setBannerMessage(warning);
-          }
-          await loadDashboard();
-        }}
       />
     </div>
   );

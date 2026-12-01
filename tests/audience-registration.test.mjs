@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -689,80 +689,20 @@ test('2. Audience registration validates watch-only acknowledgment, enforces fix
   assert.deepEqual(savedAud.categories, []);
 });
 
-test('3. Shared UPI proof upload enforces ₹59 + AUDIENCE type, keeps status pending, and supports rejected resubmission', async () => {
-  // Fee tampering on proof upload must fail
-  const tamperedForm = new FormData();
-  tamperedForm.set('registrationId', audienceRegId);
-  tamperedForm.set('registrationType', 'AUDIENCE');
-  tamperedForm.set('expectedFeeInr', '15');
-  tamperedForm.set('utr', 'AUDUTR123456');
-  tamperedForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'proof.png');
+test('3. Legacy manual payment-proof and resubmission endpoints are disabled with 410 MANUAL_PAYMENT_DISABLED', async () => {
+  const proofForm = new FormData();
+  proofForm.set('registrationId', audienceRegId);
+  proofForm.set('registrationType', 'AUDIENCE');
+  proofForm.set('expectedFeeInr', '59');
+  proofForm.set('utr', 'AUDUTR123456');
+  proofForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'proof.png');
 
-  const tamperedUpload = await callApiOverHttp(handlers.paymentProof, {
+  const proofRes = await callApiOverHttp(handlers.paymentProof, {
     method: 'POST',
-    body: tamperedForm,
+    body: proofForm,
   });
-  assert.equal(tamperedUpload.status, 400);
-  assert.equal(tamperedUpload.json.error, 'FEE_MISMATCH');
-
-  // Spoofed registrationType on proof upload must fail
-  const mismatchForm = new FormData();
-  mismatchForm.set('registrationId', audienceRegId);
-  mismatchForm.set('registrationType', 'PARTICIPANT');
-  mismatchForm.set('expectedFeeInr', '59');
-  mismatchForm.set('utr', 'AUDUTR123456');
-  mismatchForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'proof.png');
-
-  const mismatchUpload = await callApiOverHttp(handlers.paymentProof, {
-    method: 'POST',
-    body: mismatchForm,
-  });
-  assert.equal(mismatchUpload.status, 400);
-  assert.equal(mismatchUpload.json.error, 'REGISTRATION_TYPE_MISMATCH');
-
-  // Valid Audience proof upload
-  const validForm = new FormData();
-  validForm.set('registrationId', audienceRegId);
-  validForm.set('registrationType', 'AUDIENCE');
-  validForm.set('expectedFeeInr', '59');
-  validForm.set('utr', 'AUDUTR998877');
-  validForm.set('idempotencyKey', 'aud-proof-key-001');
-  validForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'audience-upi.png');
-
-  const okUpload = await callApiOverHttp(handlers.paymentProof, {
-    method: 'POST',
-    body: validForm,
-  });
-  assert.equal(okUpload.status, 201);
-  assert.equal(okUpload.json.registrationType, 'AUDIENCE');
-  assert.equal(okUpload.json.status, 'pending_verification');
-
-  const subRow = db.payment_submissions.find((s) => s.registration_id === audienceRegId);
-  assert.equal(subRow.registration_type, 'AUDIENCE');
-  assert.equal(subRow.amount_inr, 59);
-  assert.equal(subRow.verification_status, 'pending');
-
-  // Upload Participant proof as well so both passes exist in shared flow
-  const partForm = new FormData();
-  partForm.set('registrationId', participantRegId);
-  partForm.set('registrationType', 'PARTICIPANT');
-  partForm.set('entryType', 'individual');
-  partForm.set('expectedFeeInr', '99');
-  partForm.set('utr', 'PARTUTR998877');
-  partForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'part-upi.png');
-
-  const partUpload = await callApiOverHttp(handlers.paymentProof, {
-    method: 'POST',
-    body: partForm,
-  });
-  assert.equal(partUpload.status, 201);
-  assert.equal(partUpload.json.registrationType, 'PARTICIPANT');
-
-  // Simulate admin rejection of Audience submission, then verify participant resubmission works with ₹59
-  subRow.verification_status = 'rejected';
-  subRow.admin_remarks = 'Screenshot blurred';
-  const audReg = db.registrations.find((r) => r.id === audienceRegId);
-  audReg.payment_status = 'rejected';
+  assert.equal(proofRes.status, 410);
+  assert.equal(proofRes.json.error, 'MANUAL_PAYMENT_DISABLED');
 
   const resubmitForm = new FormData();
   resubmitForm.set('registrationId', audienceRegId);
@@ -774,15 +714,12 @@ test('3. Shared UPI proof upload enforces ₹59 + AUDIENCE type, keeps status pe
     headers: { authorization: 'Bearer token-audience' },
     body: resubmitForm,
   });
-  assert.equal(resubmitRes.status, 201);
-  assert.equal(resubmitRes.json.status, 'pending_verification');
-
-  const latestAudSub = db.payment_submissions.filter((s) => s.registration_id === audienceRegId).at(-1);
-  assert.equal(latestAudSub.registration_type, 'AUDIENCE');
-  assert.equal(latestAudSub.amount_inr, 59);
+  assert.equal(resubmitRes.status, 410);
+  assert.equal(resubmitRes.json.error, 'MANUAL_PAYMENT_DISABLED');
+  assert.equal(db.payment_submissions.length, 0);
 });
 
-test('4. Pending Audience pass blocks ticket PDF & QR entry until Admin verifies, then issues distinct AUDIENCE PASS PDF', async () => {
+test('4. Pending Audience pass blocks ticket PDF & QR entry until Cashfree PAID sync, then issues distinct AUDIENCE PASS PDF', async () => {
   // Pending ticket PDF download must return 403
   const pendingPdfRes = await callApiOverHttp(handlers.participantTicket, {
     method: 'GET',
@@ -792,22 +729,46 @@ test('4. Pending Audience pass blocks ticket PDF & QR entry until Admin verifies
   assert.equal(pendingPdfRes.status, 403);
   assert.equal(pendingPdfRes.json.error, 'PAYMENT_NOT_VERIFIED');
 
-  // Admin verifies both Audience and Participant registrations
+  // Cashfree payment succeeds for both Audience and Participant registrations
+  const audPaidAt = '2026-12-12T10:00:00.000Z';
   const audReg = db.registrations.find((r) => r.id === audienceRegId);
   audReg.payment_status = 'verified';
-  audReg.verified_at = '2026-12-12T10:00:00.000Z';
-  const latestAudSub = db.payment_submissions.filter((s) => s.registration_id === audienceRegId).at(-1);
-  latestAudSub.verification_status = 'verified';
-  latestAudSub.verified_at = audReg.verified_at;
+  audReg.verified_at = audPaidAt;
+  db.cashfree_orders.push({
+    id: 'cf-aud-order-row-1',
+    registration_id: audienceRegId,
+    order_id: 'alfaaz_11111111111111111111111111111111',
+    cf_order_id: 'cf-aud-order-1',
+    amount_inr: 59,
+    currency: 'INR',
+    order_status: 'PAID',
+    payment_status: 'PAID',
+    cf_payment_id: 'cf-aud-pay-1',
+    payment_method: 'upi',
+    payment_time: audPaidAt,
+    created_at: audPaidAt,
+  });
 
+  const partPaidAt = '2026-12-12T10:05:00.000Z';
   const partReg = db.registrations.find((r) => r.id === participantRegId);
   partReg.payment_status = 'verified';
-  partReg.verified_at = '2026-12-12T10:05:00.000Z';
-  const latestPartSub = db.payment_submissions.filter((s) => s.registration_id === participantRegId).at(-1);
-  latestPartSub.verification_status = 'verified';
-  latestPartSub.verified_at = partReg.verified_at;
+  partReg.verified_at = partPaidAt;
+  db.cashfree_orders.push({
+    id: 'cf-part-order-row-1',
+    registration_id: participantRegId,
+    order_id: 'alfaaz_22222222222222222222222222222222',
+    cf_order_id: 'cf-part-order-1',
+    amount_inr: 99,
+    currency: 'INR',
+    order_status: 'PAID',
+    payment_status: 'PAID',
+    cf_payment_id: 'cf-part-pay-1',
+    payment_method: 'upi',
+    payment_time: partPaidAt,
+    created_at: partPaidAt,
+  });
 
-  // Audience Portal listing shows AUDIENCE PASS with Watch Only metadata
+  // Audience Portal listing shows AUDIENCE PASS with Watch Only metadata & Cashfree payment history
   const portalRes = await callApiOverHttp(handlers.participantRegs, {
     method: 'GET',
     headers: { authorization: 'Bearer token-audience' },
@@ -819,6 +780,9 @@ test('4. Pending Audience pass blocks ticket PDF & QR entry until Admin verifies
   assert.equal(portalItem.passCategoryLabel, 'AUDIENCE PASS');
   assert.equal(portalItem.amountPayableInr, 59);
   assert.equal(portalItem.participantCount, 1);
+  assert.equal(portalItem.canRetryPayment, false);
+  assert.equal(portalItem.canResubmitProof, false);
+  assert.equal(portalItem.paymentHistory[0]?.paymentMethod, 'Cashfree');
   assert.ok(portalItem.ticket?.qrVerificationUrl);
 
   // Audience Ticket PDF downloads successfully as valid PDF bytes
@@ -1393,8 +1357,12 @@ test('9. Admin scoped check-in selector strictly separates PARTICIPANT and AUDIE
   }
 });
 
-test('10. Mobile screenshot validation & upload supports JPG/PNG/WEBP/extensionless gallery files, rejects invalid/oversized, and retries cleanly for Participant & Audience', async () => {
-  // A. Test frontend validation helper (JPG, JPEG, PNG, WEBP, extensionless Android gallery, empty MIME, invalid, >10MB)
+test('10. Cashfree-only frontend validation & portal retry state remove legacy proof helpers and expose Cashfree retry', async () => {
+  assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'src/components/PaymentScreenshotUploader.tsx')), false);
+  assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'src/components/participant/ResubmitProofPanel.tsx')), false);
+  assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'src/components/admin/AdminProofViewerModal.tsx')), false);
+  assert.equal(existsSync(path.join(WORKSPACE_ROOT, 'src/utils/uploadDiagnostics.ts')), false);
+
   const regTypesOut = mkdtempSync(path.join(WORKSPACE_ROOT, '.tmp-regtypes-'));
   try {
     execFileSync(
@@ -1411,269 +1379,79 @@ test('10. Mobile screenshot validation & upload supports JPG/PNG/WEBP/extensionl
     );
     const regTypes = await import(pathToFileURL(path.join(regTypesOut, 'registration.mjs')).href);
 
-    const makeFile = (bytes, name, type) => new File([bytes], name, { type });
+    assert.equal(regTypes.AUDIENCE_PASS_FEE_INR, 59);
+    assert.equal(regTypes.ENTRY_PASS_OPTIONS.individual.price, 99);
+    assert.equal(regTypes.ENTRY_PASS_OPTIONS.couple.price, 149);
+    assert.equal(regTypes.ENTRY_PASS_OPTIONS.group.price, 199);
+    assert.equal('validatePaymentProofFile' in regTypes, false);
+    assert.equal('inspectAndPreparePaymentProofFile' in regTypes, false);
 
-    assert.equal(regTypes.validatePaymentProofFile(null), 'Please choose your payment screenshot to continue.');
-    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.jpg', 'image/jpeg')), null);
-    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.jpeg', 'image/jpg')), null);
-    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.png', 'image/png')), null);
-    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'pay.webp', 'image/webp')), null);
-    // Android gallery file with no extension
-    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), '100004821', 'image/png')), null);
-    assert.equal(
-      regTypes.getSafeProofUploadFilename(makeFile(new Uint8Array([1, 2, 3]), '100004821', 'image/webp')),
-      '100004821.webp'
-    );
-    // Android picker with empty MIME type
-    assert.equal(regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'Screenshot.PNG', '')), null);
-    assert.equal(regTypes.isPreviewableImageFile(makeFile(new Uint8Array([1, 2, 3]), 'Screenshot.webp', '')), true);
-
-    // Invalid formats rejected cleanly
-    assert.match(
-      regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'notes.txt', 'text/plain')),
-      /Unsupported file format/i
-    );
-    assert.match(
-      regTypes.validatePaymentProofFile(makeFile(new Uint8Array([1, 2, 3]), 'IMG_001.heic', 'image/heic')),
-      /HEIC\/HEIF photos are not supported/i
-    );
-    assert.match(
-      regTypes.validatePaymentProofFile(makeFile(new Uint8Array([]), 'empty.png', 'image/png')),
-      /empty/i
-    );
-
-    // Oversized > 10 MB rejected cleanly
-    const oversized = {
-      name: 'huge.png',
-      type: 'image/png',
-      size: 10 * 1024 * 1024 + 1,
-    };
-    assert.match(regTypes.validatePaymentProofFile(oversized), /Maximum allowed size is 10 MB/i);
-
-    // Content-based inspection & normalization (empty MIME + extensionless Android file, unreadable, HEIC, spoofed)
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
-    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
-    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
-    const heicBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]);
-
-    // Android provider returns empty MIME AND extensionless filename
-    const androidEmptyMimeFile = makeFile(pngBytes, '100004821', '');
-    const androidInspected = await regTypes.inspectAndPreparePaymentProofFile(androidEmptyMimeFile);
-    assert.equal(androidInspected.ok, true);
-    assert.equal(androidInspected.detectedMime, 'image/png');
-    assert.equal(androidInspected.file.type, 'image/png');
-    assert.equal(androidInspected.file.name, '100004821.png');
-    assert.equal(regTypes.validatePaymentProofFile(androidInspected.file), null);
-
-    const jpgInspected = await regTypes.inspectAndPreparePaymentProofFile(
-      makeFile(jpgBytes, 'Screenshot_1', 'application/octet-stream')
-    );
-    assert.equal(jpgInspected.ok, true);
-    assert.equal(jpgInspected.detectedMime, 'image/jpeg');
-    assert.equal(jpgInspected.file.name, 'Screenshot_1.jpg');
-
-    const webpInspected = await regTypes.inspectAndPreparePaymentProofFile(
-      makeFile(webpBytes, 'gpay.webp', '')
-    );
-    assert.equal(webpInspected.ok, true);
-    assert.equal(webpInspected.detectedMime, 'image/webp');
-    assert.equal(webpInspected.file.type, 'image/webp');
-
-    // Null / cancelled selection
-    const cancelledInspect = await regTypes.inspectAndPreparePaymentProofFile(null);
-    assert.equal(cancelledInspect.ok, false);
-    assert.equal(cancelledInspect.reason, 'NO_FILE');
-
-    // Spoofed PNG containing plain text rejected client-side before upload
-    const spoofedInspect = await regTypes.inspectAndPreparePaymentProofFile(
-      makeFile(new TextEncoder().encode('not-actually-a-png'), 'fake.png', 'image/png')
-    );
-    assert.equal(spoofedInspect.ok, false);
-    assert.equal(spoofedInspect.reason, 'INVALID_CONTENT');
-
-    // HEIC detected by magic bytes even if extensionless
-    const heicInspect = await regTypes.inspectAndPreparePaymentProofFile(
-      makeFile(heicBytes, 'IMG_9999', '')
-    );
-    assert.equal(heicInspect.ok, false);
-    assert.equal(heicInspect.reason, 'HEIC_UNSUPPORTED');
-
-    // Unreadable URI-backed Android file surfaces explicit error instead of failing silently
-    const unreadableFile = {
-      name: 'content_uri_shot',
-      type: '',
-      size: 2048,
-      lastModified: Date.now(),
-      slice: () => ({
-        arrayBuffer: () => Promise.reject(new Error('NotReadableError')),
-      }),
-    };
-    const unreadableInspect = await regTypes.inspectAndPreparePaymentProofFile(unreadableFile);
-    assert.equal(unreadableInspect.ok, false);
-    assert.equal(unreadableInspect.reason, 'UNREADABLE');
-    assert.match(unreadableInspect.error, /Unable to read/i);
-
-    // Same-file reselection produces identical normalized valid File
-    const reselectInspected = await regTypes.inspectAndPreparePaymentProofFile(androidEmptyMimeFile);
-    assert.equal(reselectInspected.ok, true);
-    assert.equal(reselectInspected.file.name, '100004821.png');
+    const audErrors = regTypes.validateAudienceRegistrationDetails({
+      fullName: 'A',
+      email: 'bad-email',
+      mobileNumber: '12345',
+      collegeName: '',
+      city: '',
+      acknowledgedWatchOnly: false,
+    });
+    assert.ok(audErrors.fullName);
+    assert.ok(audErrors.email);
+    assert.ok(audErrors.mobileNumber);
+    assert.ok(audErrors.collegeName);
+    assert.ok(audErrors.city);
+    assert.ok(audErrors.acknowledgedWatchOnly);
   } finally {
     rmSync(regTypesOut, { recursive: true, force: true });
   }
 
-  // B. End-to-end HTTP upload tests with WEBP, extensionless mobile gallery image, invalid, oversized, and retry
-  const SAMPLE_WEBP_BUFFER = Buffer.concat([
-    Buffer.from('RIFF', 'ascii'),
-    Buffer.from([0x1a, 0x00, 0x00, 0x00]),
-    Buffer.from('WEBP', 'ascii'),
-    Buffer.from('VP8 ', 'ascii'),
-    Buffer.from([0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
-  ]);
-
-  // 1) Audience registration -> invalid file rejected -> oversized rejected -> retry with WEBP succeeds without duplicating registration
+  // Audience registration with FAILED Cashfree order surfaces failed status and allows Cashfree retry
   const audRegRes = await callApiOverHttp(handlers.registrations, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       registrationType: 'AUDIENCE',
-      fullName: 'Rohan Kulkarni',
-      email: 'rohan.mobile@example.com',
+      fullName: 'Meera Cashfree Retry',
+      email: AUDIENCE_USER.email,
       mobileNumber: '9876501234',
       collegeName: 'BMSCE',
       city: 'Bengaluru',
       acknowledgedWatchOnly: true,
       expectedFeeInr: 59,
-      idempotencyKey: 'aud-mobile-retry-key',
+      idempotencyKey: 'aud-cashfree-retry-key',
     }),
   });
   assert.equal(audRegRes.status, 201);
-  const mobileAudId = audRegRes.json.registrationId;
+  const retryAudId = audRegRes.json.registrationId;
 
-  const badTypeForm = new FormData();
-  badTypeForm.set('registrationId', mobileAudId);
-  badTypeForm.set('registrationType', 'AUDIENCE');
-  badTypeForm.set('expectedFeeInr', '59');
-  badTypeForm.set('utr', 'MOBUTR112233');
-  badTypeForm.set('paymentProof', new Blob(['not an image'], { type: 'text/plain' }), 'receipt.txt');
-  const badTypeRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: badTypeForm });
-  assert.equal(badTypeRes.status, 400);
-  assert.equal(badTypeRes.json.error, 'INVALID_FILE_TYPE');
-
-  const spoofedPngForm = new FormData();
-  spoofedPngForm.set('registrationId', mobileAudId);
-  spoofedPngForm.set('registrationType', 'AUDIENCE');
-  spoofedPngForm.set('expectedFeeInr', '59');
-  spoofedPngForm.set('utr', 'MOBUTR112233');
-  spoofedPngForm.set('paymentProof', new Blob(['fake png text'], { type: 'image/png' }), 'fake.png');
-  const spoofedRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: spoofedPngForm });
-  assert.equal(spoofedRes.status, 400);
-  assert.equal(spoofedRes.json.error, 'INVALID_FILE_CONTENT');
-
-  const oversizedForm = new FormData();
-  oversizedForm.set('registrationId', mobileAudId);
-  oversizedForm.set('registrationType', 'AUDIENCE');
-  oversizedForm.set('expectedFeeInr', '59');
-  oversizedForm.set('utr', 'MOBUTR112233');
-  oversizedForm.set(
-    'paymentProof',
-    new Blob([Buffer.alloc(10 * 1024 * 1024 + 512, 0x41)], { type: 'image/png' }),
-    'oversized.png'
-  );
-  const oversizedRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: oversizedForm });
-  assert.equal(oversizedRes.status, 413);
-  assert.equal(oversizedRes.json.error, 'FILE_TOO_LARGE');
-
-  // Retry on the same Audience registration using a WEBP screenshot succeeds cleanly
-  const audRetryForm = new FormData();
-  audRetryForm.set('registrationId', mobileAudId);
-  audRetryForm.set('registrationType', 'AUDIENCE');
-  audRetryForm.set('expectedFeeInr', '59');
-  audRetryForm.set('utr', 'MOBUTR112233');
-  audRetryForm.set('idempotencyKey', 'aud-mobile-retry-key_proof');
-  audRetryForm.set('paymentProof', new Blob([SAMPLE_WEBP_BUFFER], { type: 'image/webp' }), 'gpay-shot.webp');
-  const audRetryRes = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: audRetryForm });
-  assert.equal(audRetryRes.status, 201);
-  assert.equal(audRetryRes.json.registrationId, mobileAudId);
-  assert.equal(audRetryRes.json.registrationType, 'AUDIENCE');
-
-  // 2) Participant registration -> extensionless Android gallery PNG file succeeds cleanly
-  const partMobileReg = await callApiOverHttp(handlers.registrations, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      registrationType: 'PARTICIPANT',
-      entryType: 'individual',
-      expectedFeeInr: 99,
-      fullName: 'Kavya Menon',
-      email: 'kavya.mobile@example.com',
-      mobileNumber: '9876509876',
-      collegeName: 'RVCE',
-      city: 'Bengaluru',
-      categories: ['Poetry'],
-      teamOrIndividualName: 'Kavya Spoken',
-      participantCount: 1,
-      participantNames: 'Kavya Menon',
-      teamLeaderName: 'Kavya Menon',
-      emergencyContactNumber: '9876509870',
-      idempotencyKey: 'part-mobile-key-001',
-    }),
+  db.cashfree_orders.push({
+    id: 'cf-aud-failed-1',
+    registration_id: retryAudId,
+    order_id: 'alfaaz_33333333333333333333333333333333',
+    cf_order_id: 'cf-aud-fail-order',
+    amount_inr: 59,
+    currency: 'INR',
+    order_status: 'EXPIRED',
+    payment_status: 'FAILED',
+    cf_payment_id: null,
+    payment_method: null,
+    payment_time: null,
+    created_at: '2026-12-13T10:00:00.000Z',
   });
-  assert.equal(partMobileReg.status, 201);
 
-  const partGalleryForm = new FormData();
-  partGalleryForm.set('registrationId', partMobileReg.json.registrationId);
-  partGalleryForm.set('registrationType', 'PARTICIPANT');
-  partGalleryForm.set('entryType', 'individual');
-  partGalleryForm.set('expectedFeeInr', '99');
-  partGalleryForm.set('utr', 'PARTMOB445566');
-  partGalleryForm.set('idempotencyKey', 'part-mobile-key-001');
-  partGalleryForm.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), '100004821');
-  const partGalleryRes = await callApiOverHttp(handlers.paymentProof, {
-    method: 'POST',
-    body: partGalleryForm,
+  const portalRes = await callApiOverHttp(handlers.participantRegs, {
+    method: 'GET',
+    headers: { authorization: 'Bearer token-audience' },
   });
-  assert.equal(partGalleryRes.status, 201);
-  assert.equal(partGalleryRes.json.registrationType, 'PARTICIPANT');
-
-  // 3) Upload diagnostics utility records metadata only and supports clear
-  const diagOut = mkdtempSync(path.join(WORKSPACE_ROOT, '.tmp-diag-'));
-  try {
-    execFileSync(
-      path.join(WORKSPACE_ROOT, 'node_modules/.bin/esbuild'),
-      [
-        path.join(WORKSPACE_ROOT, 'src/utils/uploadDiagnostics.ts'),
-        '--bundle',
-        '--format=esm',
-        '--platform=node',
-        '--out-extension:.js=.mjs',
-        `--outdir=${diagOut}`,
-      ],
-      { cwd: WORKSPACE_ROOT, stdio: 'pipe' }
-    );
-    const diag = await import(pathToFileURL(path.join(diagOut, 'uploadDiagnostics.mjs')).href);
-    diag.clearUploadDiagnostics();
-    diag.logUploadDiagnostic('picker_opened', { source: 'files' });
-    diag.logUploadDiagnostic('validation_result', {
-      source: 'files',
-      fileName: '100004821.png',
-      fileType: 'image/png',
-      fileSize: 1024,
-      detectedMime: 'image/png',
-      valid: true,
-    });
-    const list = diag.getUploadDiagnostics();
-    assert.equal(list.length, 2);
-    assert.equal(list[0].stage, 'picker_opened');
-    assert.equal(list[1].detectedMime, 'image/png');
-    assert.equal(list[1].valid, true);
-    diag.clearUploadDiagnostics();
-    assert.equal(diag.getUploadDiagnostics().length, 0);
-  } finally {
-    rmSync(diagOut, { recursive: true, force: true });
-  }
+  assert.equal(portalRes.status, 200);
+  const failedItem = portalRes.json.registrations.find((row) => row.registrationId === retryAudId);
+  assert.ok(failedItem);
+  assert.equal(failedItem.paymentStatus, 'failed');
+  assert.equal(failedItem.canRetryPayment, true);
+  assert.equal(failedItem.canResubmitProof, false);
+  assert.equal(failedItem.ticket, null);
 });
 
-test('11. Cashfree PAID blocks new UPI proof and resubmission while allowing the verified participant ticket', async () => {
+test('11. Cashfree PAID issues verified participant ticket while manual proof endpoints remain disabled', async () => {
   const created = await callApiOverHttp(handlers.registrations, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1718,8 +1496,8 @@ test('11. Cashfree PAID blocks new UPI proof and resubmission while allowing the
   proof.set('utr', 'CFPAIDUTR1234');
   proof.set('paymentProof', new Blob([SAMPLE_PNG_BUFFER], { type: 'image/png' }), 'upi-proof.png');
   const proofResult = await callApiOverHttp(handlers.paymentProof, { method: 'POST', body: proof });
-  assert.equal(proofResult.status, 409);
-  assert.equal(proofResult.json.error, 'ALREADY_VERIFIED');
+  assert.equal(proofResult.status, 410);
+  assert.equal(proofResult.json.error, 'MANUAL_PAYMENT_DISABLED');
   assert.equal(db.payment_submissions.some((row) => row.registration_id === registrationId), false);
 
   const resubmit = new FormData();
@@ -1731,8 +1509,8 @@ test('11. Cashfree PAID blocks new UPI proof and resubmission while allowing the
     headers: { authorization: 'Bearer token-participant' },
     body: resubmit,
   });
-  assert.equal(resubmitResult.status, 409);
-  assert.equal(resubmitResult.json.error, 'ALREADY_VERIFIED');
+  assert.equal(resubmitResult.status, 410);
+  assert.equal(resubmitResult.json.error, 'MANUAL_PAYMENT_DISABLED');
 
   const portal = await callApiOverHttp(handlers.participantRegs, {
     method: 'GET',

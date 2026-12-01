@@ -1,9 +1,8 @@
 import { useEffect } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { AlertTriangle, CheckCircle2, FileCheck2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CreditCard, X, XCircle } from 'lucide-react';
 import {
   AdminCashfreePaymentRecord,
-  AdminPaymentSubmissionRecord,
   AdminRegistrationRecord,
 } from '../../types/admin';
 import type { AdminRegistrationTicketStatus } from '../../types/staff';
@@ -18,20 +17,16 @@ import {
 
 interface AdminRegistrationDetailDrawerProps {
   registration: AdminRegistrationRecord | null;
-  linkedSubmission?: AdminPaymentSubmissionRecord | null;
   linkedCashfreePayment?: AdminCashfreePaymentRecord | null;
   ticketStatus?: AdminRegistrationTicketStatus | null;
   onClose: () => void;
-  onInspectSubmission: (submission: AdminPaymentSubmissionRecord) => void;
 }
 
 export function AdminRegistrationDetailDrawer({
   registration,
-  linkedSubmission,
   linkedCashfreePayment,
   ticketStatus,
   onClose,
-  onInspectSubmission,
 }: AdminRegistrationDetailDrawerProps) {
   const shouldReduceMotion = useReducedMotion();
 
@@ -252,12 +247,12 @@ export function AdminRegistrationDetailDrawer({
                 )}
               </section>
 
-              {/* Payment & Verification Metadata */}
+              {/* Payment & Gateway Metadata */}
               <section>
                 <h3 className="border-b border-[#EAE7E0]/10 pb-2 text-xs font-semibold tracking-wider text-[#EAE7E0]/65 uppercase">
-                  Payment & Verification Record
+                  Cashfree Payment Record
                 </h3>
-                {linkedCashfreePayment && (
+                {linkedCashfreePayment ? (
                   <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 border border-[#00E5FF]/20 bg-[#050505] p-3 text-xs sm:grid-cols-2">
                     <div>
                       <dt className="text-[#EAE7E0]/55">Payment Method</dt>
@@ -301,14 +296,20 @@ export function AdminRegistrationDetailDrawer({
                       </dd>
                     </div>
                   </dl>
+                ) : (
+                  <p className="mt-3 border border-[#EAE7E0]/10 bg-[#050505] px-3 py-2.5 text-xs text-[#EAE7E0]/60">
+                    No Cashfree checkout order recorded for this registration yet.
+                  </p>
                 )}
                 <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 text-xs sm:grid-cols-2">
-                  <div>
-                    <dt className="text-[#EAE7E0]/55">UTR / Transaction ID</dt>
-                    <dd className="mt-0.5 font-mono-num font-semibold text-[#C8F36B] break-all">
-                      {registration.utr}
-                    </dd>
-                  </div>
+                  {registration.utr && registration.utr !== '—' && (
+                    <div>
+                      <dt className="text-[#EAE7E0]/55">Legacy UTR / Reference</dt>
+                      <dd className="mt-0.5 font-mono-num font-semibold text-[#C8F36B] break-all">
+                        {registration.utr}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-[#EAE7E0]/55">Registration Date</dt>
                     <dd className="mt-0.5 font-mono-num text-[#EAE7E0]">
@@ -317,19 +318,18 @@ export function AdminRegistrationDetailDrawer({
                   </div>
                   {registration.verifiedAt && (
                     <div className="sm:col-span-2">
-                      <dt className="text-[#EAE7E0]/55">Verified / Reviewed At</dt>
+                      <dt className="text-[#EAE7E0]/55">Confirmed At</dt>
                       <dd className="mt-0.5 font-mono-num text-[#EAE7E0]">
                         {formatDateTime(registration.verifiedAt)}
-                        {registration.verifiedBy ? ` · Reviewer ${registration.verifiedBy}` : ''}
                       </dd>
                     </div>
                   )}
-                  <div className="sm:col-span-2">
-                    <dt className="text-[#EAE7E0]/55">Admin Remarks</dt>
-                    <dd className="mt-0.5 text-[#EAE7E0]/85">
-                      {registration.adminRemarks || 'No remarks recorded yet.'}
-                    </dd>
-                  </div>
+                  {registration.adminRemarks && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-[#EAE7E0]/55">Notes</dt>
+                      <dd className="mt-0.5 text-[#EAE7E0]/85">{registration.adminRemarks}</dd>
+                    </div>
+                  )}
                 </dl>
               </section>
 
@@ -344,8 +344,8 @@ export function AdminRegistrationDetailDrawer({
                     <dd className="mt-0.5 font-mono-num font-semibold text-[#00E5FF]">
                       {ticketStatus?.ticketId ??
                         (registration.paymentStatus === 'verified'
-                          ? 'Issued upon verification'
-                          : 'Locked until payment verified')}
+                          ? 'Issued upon payment'
+                          : 'Locked until payment confirmed')}
                     </dd>
                   </div>
                   <div>
@@ -360,8 +360,8 @@ export function AdminRegistrationDetailDrawer({
                             : registration.paymentStatus === 'verified'
                               ? 'ISSUED / VALID FOR ENTRY'
                               : registration.paymentStatus === 'rejected'
-                                ? 'PAYMENT REJECTED'
-                                : 'PENDING VERIFICATION'}
+                                ? 'PAYMENT FAILED'
+                                : 'PAYMENT PENDING'}
                     </dd>
                   </div>
                   {ticketStatus?.checkedIn && ticketStatus.checkedInAt && (
@@ -381,27 +381,22 @@ export function AdminRegistrationDetailDrawer({
 
             {/* Footer Action */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EAE7E0]/12 bg-[#050505] px-6 py-4">
-              {linkedCashfreePayment?.status === 'paid' ? (
-                <span className="max-w-sm text-xs font-semibold text-[#C8F36B]">
-                  Cashfree payment is confirmed. UPI proof review is locked for this registration.
-                </span>
-              ) : linkedSubmission ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onInspectSubmission(linkedSubmission);
-                  }}
-                  className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 border border-[#FF1744] bg-[#FF1744] px-4 py-2 text-xs font-semibold tracking-wider text-[#EAE7E0] uppercase transition-colors hover:bg-[#ff2b54]"
-                >
-                  <FileCheck2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Inspect Proof & Verify Payment</span>
-                </button>
-              ) : (
-                <span className="text-xs text-[#EAE7E0]/55">
-                  No linked entry in <code className="font-mono-num">payment_submissions</code> yet.
-                </span>
-              )}
+              <div className="flex items-center gap-2 text-xs">
+                <CreditCard className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
+                {linkedCashfreePayment?.status === 'paid' || registration.paymentStatus === 'verified' ? (
+                  <span className="font-semibold text-[#C8F36B]">
+                    Payment confirmed via {linkedCashfreePayment ? 'Cashfree' : 'legacy record'}.
+                  </span>
+                ) : linkedCashfreePayment?.status === 'failed' || registration.paymentStatus === 'rejected' ? (
+                  <span className="text-[#FF1744]">
+                    Cashfree payment failed or was cancelled. Participant can retry from My Tickets.
+                  </span>
+                ) : (
+                  <span className="text-[#EAE7E0]/65">
+                    Awaiting Cashfree checkout completion.
+                  </span>
+                )}
+              </div>
 
               <button
                 type="button"

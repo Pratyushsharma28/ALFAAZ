@@ -1,18 +1,12 @@
 import {
   AUDIENCE_PASS_FEE_INR,
   AudienceRegistrationFormData,
-  BackendPaymentProofSubmissionResult,
-  BackendPaymentVerificationResult,
   BackendCashfreeOrderResult,
   BackendCashfreeStatusResult,
-  BackendRazorpayOrderResult,
   BackendRegistrationResult,
   ENTRY_PASS_OPTIONS,
-  getSafeProofUploadFilename,
   normalizeIndianMobile,
-  RazorpaySuccessPayload,
   RegistrationFormData,
-  RegistrationType,
 } from '../types/registration';
 
 /**
@@ -23,21 +17,16 @@ import {
  * on Vercel). Optionally set `VITE_API_BASE_URL` if hosting the API separately.
  *
  * SECURITY BOUNDARY:
- * - Supabase service_role key & payment secrets MUST remain exclusively on the server.
+ * - Supabase service_role key & Cashfree secrets MUST remain exclusively on the server.
  * - Amount calculation and payment status updates MUST happen server-side.
- * - Never auto-verify manual UPI payments on client submission.
  */
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 
 /**
- * Centralized API endpoint paths used by the registration & payment modal.
+ * Centralized API endpoint paths used by the registration & Cashfree payment flow.
  */
 export const REGISTRATION_API_ENDPOINTS = {
   submitRegistration: '/api/registrations',
-  submitPaymentProof: '/api/registrations/payment-proof',
-  createRazorpayOrder: '/api/payments/razorpay/create-order',
-  verifyRazorpayPayment: '/api/payments/razorpay/verify',
-  checkPaymentStatus: '/api/payments/razorpay/status',
   createCashfreeOrder: '/api/payments/cashfree/create-order',
   checkCashfreeStatus: '/api/payments/cashfree/status',
 } as const;
@@ -211,178 +200,6 @@ export async function submitAudienceRegistration(
   return postJson<BackendRegistrationResult>(
     REGISTRATION_API_ENDPOINTS.submitRegistration,
     payload
-  );
-}
-
-/**
- * 2A. Upload UPI payment proof (screenshot or PDF) & UTR linked to registrationId.
- * Uses XMLHttpRequest so real upload progress (0–100%) is surfaced to the UI.
- * Never resolves on HTTP error, network error, or empty/invalid JSON response.
- */
-export function submitPaymentProofWithProgress(params: {
-  registrationId: string;
-  registrationType?: RegistrationType;
-  entryType: RegistrationFormData['entryType'];
-  utr: string;
-  proofFile: File;
-  idempotencyKey: string;
-  onProgress?: (percent: number) => void;
-}): Promise<BackendPaymentProofSubmissionResult> {
-  let url: string;
-  try {
-    url = buildUrl(REGISTRATION_API_ENDPOINTS.submitPaymentProof);
-  } catch (err) {
-    return Promise.reject(err);
-  }
-
-  const registrationType: RegistrationType = params.registrationType ?? 'PARTICIPANT';
-  const expectedFeeInr =
-    registrationType === 'AUDIENCE'
-      ? AUDIENCE_PASS_FEE_INR
-      : ENTRY_PASS_OPTIONS[params.entryType].price;
-
-  const body = new FormData();
-  body.append('registrationId', params.registrationId);
-  body.append('registrationType', registrationType);
-  body.append('entryType', params.entryType);
-  body.append('expectedFeeInr', String(expectedFeeInr));
-  body.append('utr', params.utr.trim());
-  body.append('idempotencyKey', params.idempotencyKey);
-  body.append('proof', params.proofFile, getSafeProofUploadFilename(params.proofFile));
-
-  return new Promise<BackendPaymentProofSubmissionResult>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', url, true);
-    xhr.timeout = 60000;
-    xhr.setRequestHeader('Accept', 'application/json');
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        const percent = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
-        params.onProgress?.(percent);
-      }
-    };
-
-    xhr.ontimeout = () => {
-      reject(
-        new RegistrationApiError(
-          'Upload timed out on your connection. Please check your internet and tap retry.',
-          'NETWORK_ERROR',
-          408
-        )
-      );
-    };
-
-    xhr.onerror = () => {
-      reject(
-        new RegistrationApiError(
-          'Unable to upload payment proof to the backend server. Please check your connection and try again.',
-          'NETWORK_ERROR'
-        )
-      );
-    };
-
-    xhr.onabort = () => {
-      reject(
-        new RegistrationApiError(
-          'Payment proof upload was aborted before completion.',
-          'NETWORK_ERROR'
-        )
-      );
-    };
-
-    xhr.onload = () => {
-      let parsedBody: Record<string, unknown> | null = null;
-      try {
-        parsedBody = xhr.responseText
-          ? (JSON.parse(xhr.responseText) as Record<string, unknown>)
-          : null;
-      } catch {
-        parsedBody = null;
-      }
-
-      if (xhr.status < 200 || xhr.status >= 300) {
-        const serverMessage =
-          typeof parsedBody?.message === 'string'
-            ? parsedBody.message
-            : typeof parsedBody?.error === 'string'
-              ? parsedBody.error
-              : xhr.status === 413
-                ? 'The selected screenshot is too large. Please upload an image under 10 MB.'
-                : `Payment proof upload failed (${xhr.status}).`;
-
-        reject(new RegistrationApiError(serverMessage, 'API_ERROR', xhr.status));
-        return;
-      }
-
-      if (!parsedBody || typeof parsedBody.registrationId !== 'string') {
-        reject(
-          new RegistrationApiError(
-            'Received an invalid confirmation response while saving payment proof.',
-            'API_ERROR',
-            xhr.status
-          )
-        );
-        return;
-      }
-
-      params.onProgress?.(100);
-      resolve(parsedBody as unknown as BackendPaymentProofSubmissionResult);
-    };
-
-    xhr.send(body);
-  });
-}
-
-/**
- * 2B. Create (or retrieve existing unpaid) Razorpay order on the backend.
- * Kept ready for Razorpay payment gateway integration.
- */
-export async function createRazorpayOrder(params: {
-  registrationId: string;
-  entryType: RegistrationFormData['entryType'];
-  idempotencyKey: string;
-}): Promise<BackendRazorpayOrderResult> {
-  return postJson<BackendRazorpayOrderResult>(
-    REGISTRATION_API_ENDPOINTS.createRazorpayOrder,
-    params
-  );
-}
-
-/**
- * 3. Verify Razorpay payment signature & status on the backend.
- * Registration confirmation is shown ONLY after the backend validates
- * the HMAC signature and returns status === 'confirmed'.
- */
-export async function verifyRazorpayPayment(params: {
-  registrationId: string;
-  payment: RazorpaySuccessPayload;
-}): Promise<BackendPaymentVerificationResult> {
-  return postJson<BackendPaymentVerificationResult>(
-    REGISTRATION_API_ENDPOINTS.verifyRazorpayPayment,
-    {
-      registrationId: params.registrationId,
-      razorpay_payment_id: params.payment.razorpay_payment_id,
-      razorpay_order_id: params.payment.razorpay_order_id,
-      razorpay_signature: params.payment.razorpay_signature,
-    }
-  );
-}
-
-/**
- * 4. Check backend-verified / admin-approved / webhook-confirmed payment status.
- */
-export async function checkPaymentStatus(params: {
-  registrationId: string;
-  orderId?: string;
-}): Promise<BackendPaymentVerificationResult> {
-  const query = new URLSearchParams({
-    registrationId: params.registrationId,
-    ...(params.orderId ? { orderId: params.orderId } : {}),
-  });
-
-  return getJson<BackendPaymentVerificationResult>(
-    `${REGISTRATION_API_ENDPOINTS.checkPaymentStatus}?${query.toString()}`
   );
 }
 

@@ -122,8 +122,24 @@ test('payments router delegates Cashfree and Razorpay routes without changing me
     paymentsHandler,
     '/api/payments?__route=cashfree/status&order_id=invalid'
   );
-  assert.equal(statusWithBadOrder.status, 503);
-  assert.equal(statusWithBadOrder.json.error, 'CASHFREE_ENV_INVALID');
+  assert.equal(statusWithBadOrder.status, 400);
+  assert.equal(statusWithBadOrder.json.error, 'INVALID_ORDER_ID');
+
+  const webhookPost = await invoke(
+    paymentsHandler,
+    '/api/payments?__route=cashfree/webhook',
+    'POST'
+  );
+  assert.equal(webhookPost.status, 503);
+  assert.equal(webhookPost.json.error, 'CASHFREE_ENV_INVALID');
+
+  const webhookGet = await invoke(
+    paymentsHandler,
+    '/api/payments?__route=cashfree/webhook',
+    'GET'
+  );
+  assert.equal(webhookGet.status, 405);
+  assert.equal(webhookGet.json.error, 'METHOD_NOT_ALLOWED');
 
   const razorpayStatus = await invoke(
     paymentsHandler,

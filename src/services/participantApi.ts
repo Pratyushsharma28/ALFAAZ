@@ -7,7 +7,6 @@ import type {
   ParticipantPortalPayload,
   TicketQrVerificationResponse,
 } from '../types/participant';
-import { getSafeProofUploadFilename } from '../types/registration';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 
@@ -198,101 +197,6 @@ export async function fetchMyRegistrations(): Promise<ParticipantPortalPayload> 
   }
 
   return parsed as unknown as ParticipantPortalPayload;
-}
-
-export async function resubmitRejectedProofWithProgress(params: {
-  registrationId: string;
-  utr: string;
-  proofFile: File;
-  onProgress?: (percent: number) => void;
-}): Promise<{
-  registrationId: string;
-  registrationCode: string;
-  status: string;
-  utr: string;
-  message: string;
-}> {
-  const token = await getParticipantAccessToken();
-  const url = apiUrl('/api/participant/resubmit-proof');
-
-  const body = new FormData();
-  body.append('registrationId', params.registrationId);
-  body.append('utr', params.utr.trim());
-  const safeName = getSafeProofUploadFilename(params.proofFile);
-  body.append('proof', params.proofFile, safeName);
-
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', url, true);
-    xhr.timeout = 60000;
-    xhr.setRequestHeader('Accept', 'application/json');
-    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        params.onProgress?.(Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100))));
-      }
-    };
-
-    xhr.ontimeout = () => {
-      reject(
-        new ParticipantApiError(
-          'Upload timed out on your connection. Please check your internet and try again.',
-          408,
-          'UPLOAD_TIMEOUT'
-        )
-      );
-    };
-
-    xhr.onerror = () => {
-      reject(
-        new ParticipantApiError(
-          'Unable to upload payment proof. Please check your connection and try again.',
-          0,
-          'NETWORK_ERROR'
-        )
-      );
-    };
-
-    xhr.onload = () => {
-      let parsed: Record<string, unknown> | null = null;
-      try {
-        parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : null;
-      } catch {
-        parsed = null;
-      }
-
-      if (xhr.status < 200 || xhr.status >= 300 || !parsed) {
-        const msg =
-          typeof parsed?.message === 'string'
-            ? parsed.message
-            : xhr.status === 413
-              ? 'The selected screenshot is too large. Please upload an image under 10 MB.'
-              : `Failed to resubmit payment proof (${xhr.status}).`;
-        reject(
-          new ParticipantApiError(
-            msg,
-            xhr.status,
-            typeof parsed?.error === 'string' ? parsed.error : undefined
-          )
-        );
-        return;
-      }
-
-      params.onProgress?.(100);
-      resolve(
-        parsed as {
-          registrationId: string;
-          registrationCode: string;
-          status: string;
-          utr: string;
-          message: string;
-        }
-      );
-    };
-
-    xhr.send(body);
-  });
 }
 
 export async function downloadConfirmedTicketPdf(params: {

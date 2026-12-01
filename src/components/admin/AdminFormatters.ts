@@ -83,7 +83,7 @@ export const PAYMENT_STATUS_META: Record<
   }
 > = {
   pending: {
-    label: 'Pending Verification',
+    label: 'Payment Pending',
     textClass: 'text-[#F59E0B]',
     borderClass: 'border-[#F59E0B]/40 bg-[#F59E0B]/10',
   },
@@ -93,7 +93,7 @@ export const PAYMENT_STATUS_META: Record<
     borderClass: 'border-[#C8F36B]/40 bg-[#C8F36B]/10',
   },
   rejected: {
-    label: 'Rejected',
+    label: 'Failed / Rejected',
     textClass: 'text-[#FF1744]',
     borderClass: 'border-[#FF1744]/40 bg-[#FF1744]/10',
   },

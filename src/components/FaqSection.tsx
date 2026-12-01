@@ -26,7 +26,7 @@ const FAQ_ITEMS: FaqItem[] = [
     id: 'registration',
     question: 'How do I complete registration and receive my QR ticket?',
     answer:
-      'Choose Participant or Audience registration, fill in your details, scan the official ALFAAZ UPI QR code to pay, and upload your UTR and payment screenshot. Once an organizer verifies your payment, download your signed QR pass anytime from My Tickets.',
+      'Choose Participant or Audience registration, fill in your details, and complete your payment securely via Cashfree Checkout. Once Cashfree confirms your payment, your verified Ticket ID and signed QR pass are unlocked immediately and available anytime in My Tickets.',
   },
   {
     id: 'perks',

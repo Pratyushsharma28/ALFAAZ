@@ -11,7 +11,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  AdminPaymentSubmissionRecord,
   AdminRegistrationRecord,
   CanonicalPaymentStatus,
 } from '../../types/admin';
@@ -26,7 +25,6 @@ import {
 
 interface AdminRegistrationsViewProps {
   registrations: AdminRegistrationRecord[];
-  submissionsByRegId: Map<string, AdminPaymentSubmissionRecord>;
   isLoading: boolean;
   errorMessage: string | null;
   registrationTypeFilter?: 'all' | RegistrationType;
@@ -35,7 +33,6 @@ interface AdminRegistrationsViewProps {
   onEntryTypeFilterChange?: (next: 'all' | EntryPassTierId) => void;
   onRetry: () => void;
   onSelectRegistration: (reg: AdminRegistrationRecord) => void;
-  onInspectSubmission: (sub: AdminPaymentSubmissionRecord) => void;
   onExportCsv: (records: AdminRegistrationRecord[]) => void;
 }
 
@@ -43,7 +40,6 @@ type SortOrder = 'newest' | 'oldest' | 'amount_desc';
 
 export function AdminRegistrationsView({
   registrations,
-  submissionsByRegId,
   isLoading,
   errorMessage,
   registrationTypeFilter: controlledRegType,
@@ -52,7 +48,6 @@ export function AdminRegistrationsView({
   onEntryTypeFilterChange,
   onRetry,
   onSelectRegistration,
-  onInspectSubmission,
   onExportCsv,
 }: AdminRegistrationsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,6 +108,8 @@ export function AdminRegistrationsView({
         reg.teamOrIndividualName,
         reg.participantNames,
         reg.teamLeaderName,
+        reg.cashfreeOrderId ?? '',
+        reg.cashfreePaymentId ?? '',
         reg.utr,
         reg.categoriesDisplay,
       ]
@@ -287,7 +284,7 @@ export function AdminRegistrationsView({
               setSearchQuery(e.target.value);
               setCurrentPage(1);
             }}
-            placeholder="Search name, code, email, mobile, college, UTR..."
+            placeholder="Search name, code, email, mobile, college, order ID..."
             aria-label="Search registrations"
             className="min-h-[40px] w-full border border-[#EAE7E0]/18 bg-[#050505] pr-3 pl-9 text-xs text-[#EAE7E0] placeholder-[#EAE7E0]/40 focus:border-[#FF1744] focus:outline-none"
           />
@@ -334,9 +331,9 @@ export function AdminRegistrationsView({
           className="min-h-[40px] border border-[#EAE7E0]/18 bg-[#050505] px-3 text-xs text-[#EAE7E0] focus:border-[#FF1744] focus:outline-none"
         >
           <option value="all">All Payment Statuses</option>
-          <option value="pending">Pending Verification</option>
+          <option value="pending">Payment Pending</option>
           <option value="verified">Verified / Paid</option>
-          <option value="rejected">Rejected</option>
+          <option value="rejected">Failed / Rejected</option>
         </select>
 
         <select
@@ -395,17 +392,18 @@ export function AdminRegistrationsView({
                   <th className="px-4 py-3 font-medium">Contact & College</th>
                   <th className="px-4 py-3 font-medium">Type & Categories</th>
                   <th className="px-4 py-3 text-right font-medium">Amount</th>
-                  <th className="px-4 py-3 font-medium">UTR / Status</th>
+                  <th className="px-4 py-3 font-medium">Payment Ref / Status</th>
                   <th className="px-4 py-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAE7E0]/8">
                 {paginated.map((reg) => {
-                  const linkedSub =
-                    submissionsByRegId.get(reg.id) ??
-                    submissionsByRegId.get(reg.registrationCode);
                   const statusMeta = PAYMENT_STATUS_META[reg.paymentStatus];
                   const entryMeta = ENTRY_TYPE_META[reg.entryType];
+                  const paymentRef =
+                    reg.cashfreePaymentId ||
+                    reg.cashfreeOrderId ||
+                    (reg.utr && reg.utr !== '—' ? reg.utr : 'Awaiting Cashfree');
 
                   return (
                     <tr
@@ -502,7 +500,7 @@ export function AdminRegistrationsView({
                           {statusMeta.label}
                         </span>
                         <div className="mt-1 font-mono-num text-[11px] text-[#EAE7E0]/65">
-                          UTR: {reg.utr}
+                          Ref: {paymentRef}
                         </div>
                       </td>
 
@@ -516,16 +514,6 @@ export function AdminRegistrationsView({
                             <Eye className="h-3 w-3" aria-hidden="true" />
                             <span>Details</span>
                           </button>
-
-                          {linkedSub && (
-                            <button
-                              type="button"
-                              onClick={() => onInspectSubmission(linkedSub)}
-                              className="inline-flex min-h-[32px] cursor-pointer items-center border border-[#FF1744]/50 bg-[#FF1744]/10 px-2.5 py-1 text-[11px] font-semibold text-[#FF1744] transition-colors hover:bg-[#FF1744] hover:text-[#EAE7E0]"
-                            >
-                              Verify
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -538,11 +526,12 @@ export function AdminRegistrationsView({
           {/* Mobile & Tablet Cards */}
           <div className="space-y-3 lg:hidden">
             {paginated.map((reg) => {
-              const linkedSub =
-                submissionsByRegId.get(reg.id) ??
-                submissionsByRegId.get(reg.registrationCode);
               const statusMeta = PAYMENT_STATUS_META[reg.paymentStatus];
               const entryMeta = ENTRY_TYPE_META[reg.entryType];
+              const paymentRef =
+                reg.cashfreePaymentId ||
+                reg.cashfreeOrderId ||
+                (reg.utr && reg.utr !== '—' ? reg.utr : 'Awaiting Cashfree');
 
               return (
                 <article
@@ -593,7 +582,7 @@ export function AdminRegistrationsView({
                   <div className="mt-2 text-xs text-[#EAE7E0]/65">
                     <p>{reg.collegeName} · {reg.city}</p>
                     <p className="mt-0.5 font-mono-num">
-                      {reg.mobileNumber} · UTR: {reg.utr}
+                      {reg.mobileNumber} · Ref: {paymentRef}
                     </p>
                   </div>
 
@@ -613,16 +602,6 @@ export function AdminRegistrationsView({
                         <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Details</span>
                       </button>
-
-                      {linkedSub && (
-                        <button
-                          type="button"
-                          onClick={() => onInspectSubmission(linkedSub)}
-                          className="inline-flex min-h-[36px] cursor-pointer items-center border border-[#FF1744]/50 bg-[#FF1744]/10 px-3 py-1 text-xs font-semibold text-[#FF1744]"
-                        >
-                          Verify
-                        </button>
-                      )}
                     </div>
                   </div>
                 </article>
