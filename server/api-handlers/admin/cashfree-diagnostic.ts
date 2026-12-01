@@ -69,8 +69,17 @@ function safeKeys(value: Record<string, unknown>): string[] {
     .slice(0, 100);
 }
 
-async function readProviderJson(response: Response, resource: string): Promise<unknown> {
+async function readProviderJson(
+  response: Response,
+  resource: 'order' | 'payments',
+  orderId: string
+): Promise<unknown> {
   if (!response.ok) {
+    console.error('[Cashfree admin diagnostic] Cashfree lookup returned non-2xx', {
+      order_id: orderId,
+      resource,
+      status: response.status,
+    });
     throw new ApiHttpError(
       502,
       `Cashfree ${resource} lookup failed.`,
@@ -155,13 +164,13 @@ export default async function handler(
         `${cashfreeConfig.baseUrl}/orders/${encodeURIComponent(orderId)}`,
         { method: 'GET', headers }
       );
-      providerOrderData = await readProviderJson(orderResponse, 'order');
+      providerOrderData = await readProviderJson(orderResponse, 'order', orderId);
 
       const paymentsResponse = await fetch(
         `${cashfreeConfig.baseUrl}/orders/${encodeURIComponent(orderId)}/payments`,
         { method: 'GET', headers }
       );
-      providerPaymentsData = await readProviderJson(paymentsResponse, 'payments');
+      providerPaymentsData = await readProviderJson(paymentsResponse, 'payments', orderId);
     } catch (error) {
       if (error instanceof ApiHttpError) throw error;
       throw new ApiHttpError(
