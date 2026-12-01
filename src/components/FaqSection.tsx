@@ -12,7 +12,7 @@ interface FaqItem {
 const FAQ_ITEMS: FaqItem[] = [
   {
     id: 'no-rules',
-    question: 'What does "No Rules. Just Raw Talent." mean?',
+    question: 'What does "Too Real to Be Filtered." mean?',
     answer:
       'There are no rigid theme constraints, dress codes, or language restrictions. Performers across Dance, Singing, and Poetry are free to present original work, remixes, classical or street choreography, or multilingual spoken word—just keep sets within your allotted stage slot.',
   },

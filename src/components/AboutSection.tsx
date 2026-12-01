@@ -250,7 +250,7 @@ export function AboutSection() {
                     The Rulebook
                   </p>
                   <p className="relative z-10 mt-2 font-display text-3xl font-black tracking-tight uppercase">
-                    No Rules. Just Raw Talent.
+                    Too Real to Be Filtered.
                   </p>
                   <p className="relative z-10 mt-2 text-sm leading-relaxed text-[#EAE7E0]/75">
                     Any language, any genre, solo or crew. Step onto the floor, own your slot, and

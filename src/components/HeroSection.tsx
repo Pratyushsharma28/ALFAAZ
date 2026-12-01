@@ -245,7 +245,7 @@ export function HeroSection({
                 className="mt-8 max-w-xl"
               >
                 <p className="font-display text-3xl font-extrabold tracking-wide text-[#C8F36B] uppercase sm:text-4xl">
-                  No Rules. Just Raw Talent.
+                  Too Real to Be Filtered.
                 </p>
                 <p className="mt-3 text-sm leading-relaxed text-[#EAE7E0]/80 sm:text-base lg:text-lg">
                   Five unfiltered hours of live singing, movement, and spoken-word poetry at Quad

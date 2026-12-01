@@ -1,6 +1,6 @@
 import { MouseEvent } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Eye } from 'lucide-react';
+import { Eye, Mail, Phone } from 'lucide-react';
 import { EDITORIAL_EASE, RevealBlock, scrollToSection, SectionDividerLine } from './MotionPrimitives';
 
 interface FooterProps {
@@ -183,11 +183,60 @@ export function Footer({ onOpenPoster, onOpenMyTickets }: FooterProps) {
           </div>
         </RevealBlock>
 
+        {/* Integrated ALFAAZ HELPLINE Contact Strip */}
+        <RevealBlock delay={0.08} className="mb-10">
+          <div
+            aria-label="ALFAAZ Helpline Contact Information"
+            className="flex flex-col justify-between gap-5 border border-[#EAE7E0]/15 bg-[#070709]/85 p-5 sm:p-6 lg:flex-row lg:items-center"
+          >
+            <div className="min-w-0">
+              <p className="font-mono-num text-[11px] font-semibold tracking-[0.22em] text-[#FF1744] uppercase">
+                Support &amp; Queries
+              </p>
+              <h3 className="mt-1 font-display text-2xl font-black tracking-wide text-[#EAE7E0] uppercase sm:text-3xl">
+                ALFAAZ HELPLINE
+              </h3>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <motion.a
+                href="tel:8866090434"
+                aria-label="Call ALFAAZ Helpline at 8866090434"
+                whileHover={shouldReduceMotion ? undefined : { scale: 1.03, y: -2 }}
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+                transition={{ duration: 0.18, ease: EDITORIAL_EASE }}
+                className="group inline-flex min-h-[44px] items-center gap-2.5 border border-[#EAE7E0]/20 bg-[#050505] px-4 py-2.5 font-mono-num text-xs font-semibold tracking-wider text-[#EAE7E0] transition-all duration-200 hover:border-[#FF1744] hover:text-[#FF1744] hover:shadow-[0_0_20px_rgba(255,23,68,0.38)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF1744]"
+              >
+                <Phone
+                  className="h-4 w-4 shrink-0 text-[#FF1744] transition-transform duration-200 group-hover:scale-110"
+                  aria-hidden="true"
+                />
+                <span>8866090434</span>
+              </motion.a>
+
+              <motion.a
+                href="mailto:maitrikghetiya@gmail.com"
+                aria-label="Email ALFAAZ Helpline at maitrikghetiya@gmail.com"
+                whileHover={shouldReduceMotion ? undefined : { scale: 1.03, y: -2 }}
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+                transition={{ duration: 0.18, ease: EDITORIAL_EASE }}
+                className="group inline-flex min-h-[44px] items-center gap-2.5 border border-[#EAE7E0]/20 bg-[#050505] px-4 py-2.5 font-mono-num text-xs font-semibold tracking-wider text-[#EAE7E0] transition-all duration-200 hover:border-[#C8F36B] hover:text-[#C8F36B] hover:shadow-[0_0_20px_rgba(200,243,107,0.32)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8F36B]"
+              >
+                <Mail
+                  className="h-4 w-4 shrink-0 text-[#C8F36B] transition-transform duration-200 group-hover:scale-110"
+                  aria-hidden="true"
+                />
+                <span className="break-all sm:break-normal">maitrikghetiya@gmail.com</span>
+              </motion.a>
+            </div>
+          </div>
+        </RevealBlock>
+
         <SectionDividerLine />
 
         <div className="mt-8 flex flex-col justify-between gap-4 text-xs text-[#EAE7E0]/70 sm:flex-row sm:items-center">
           <p>Organised by Social and Cultural Team, Quad AI · Bengaluru</p>
-          <p className="font-mono-num text-[#C8F36B]">No Rules. Just Raw Talent.</p>
+          <p className="font-mono-num text-[#C8F36B]">Too Real to Be Filtered.</p>
         </div>
       </div>
     </footer>

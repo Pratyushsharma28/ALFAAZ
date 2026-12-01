@@ -123,7 +123,7 @@ export function CountdownSection() {
                 {[0, 1, 2].map((repIdx) => (
                   <span key={repIdx} className="inline-flex items-center gap-4 pr-8">
                     <span className="text-[#C8F36B]" style={{ textShadow: '0 0 12px rgba(200,243,107,0.35)' }}>
-                      NO RULES. JUST RAW TALENT.
+                      TOO REAL TO BE FILTERED.
                     </span>
                     <span className="text-[#FF1744]">•</span>
                     <span className="neon-text-crimson text-[#FF1744]">ALFAAZ UNFILTERED</span>
@@ -225,7 +225,7 @@ export function CountdownSection() {
                 ALFAAZ — UNFILTERED IS LIVE
               </p>
               <p className="mt-3 text-sm text-[#EAE7E0]/80 sm:text-base">
-                The floor is open. No Rules. Just Raw Talent.
+                The floor is open. Too Real to Be Filtered.
               </p>
             </InteractiveNeonCard>
           </RevealBlock>

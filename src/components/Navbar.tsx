@@ -6,7 +6,7 @@ import {
   useScroll,
   useSpring,
 } from 'motion/react';
-import { ArrowUpRight, Menu, Ticket, X } from 'lucide-react';
+import { ArrowUpRight, Menu, Phone, Ticket, X } from 'lucide-react';
 import { EDITORIAL_EASE, scrollToSection } from './MotionPrimitives';
 
 const NAV_LINKS = [
@@ -27,9 +27,10 @@ const QUAD_AI_SVG_URL = '/assets/aistudio/Quad_AI_Crimson__1__cf26c6bf.svg';
 interface NavbarProps {
   onOpenRegistration: () => void;
   onOpenMyTickets: () => void;
+  onOpenContact: () => void;
 }
 
-export function Navbar({ onOpenRegistration, onOpenMyTickets }: NavbarProps) {
+export function Navbar({ onOpenRegistration, onOpenMyTickets, onOpenContact }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeId, setActiveId] = useState<string>('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -137,7 +138,7 @@ export function Navbar({ onOpenRegistration, onOpenMyTickets }: NavbarProps) {
         {/* Zone 2: Concise single-line text links with neon crimson active & hover underlines */}
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-5 lg:gap-8 text-sm font-medium text-[#EAE7E0]/75"
+          className="hidden md:flex items-center gap-4 lg:gap-6 xl:gap-8 text-sm font-medium text-[#EAE7E0]/75"
         >
           {NAV_LINKS.map((link) => {
             const isActive = activeId === link.id;
@@ -206,6 +207,31 @@ export function Navbar({ onOpenRegistration, onOpenMyTickets }: NavbarProps) {
               className="absolute right-0 bottom-0 left-0 h-[1.5px] origin-left bg-[#C8F36B] shadow-[0_0_8px_rgba(200,243,107,0.7)]"
             />
           </a>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onOpenContact();
+            }}
+            onMouseEnter={() => setHoveredId('contact-us')}
+            onMouseLeave={() => setHoveredId(null)}
+            className="relative inline-flex cursor-pointer items-center gap-1.5 py-1 whitespace-nowrap shrink-0 text-[#00E5FF] transition-all duration-200 hover:text-[#EAE7E0] hover:drop-shadow-[0_0_8px_rgba(0,229,255,0.5)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00E5FF]"
+          >
+            <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>CONTACT US</span>
+            <motion.span
+              aria-hidden="true"
+              initial={false}
+              animate={{ scaleX: hoveredId === 'contact-us' ? 1 : 0 }}
+              transition={
+                shouldReduceMotion
+                  ? { duration: 0.01 }
+                  : { duration: 0.2, ease: EDITORIAL_EASE }
+              }
+              className="absolute right-0 bottom-0 left-0 h-[1.5px] origin-left bg-[#00E5FF] shadow-[0_0_8px_rgba(0,229,255,0.7)]"
+            />
+          </button>
         </nav>
 
         {/* Zone 3: 1 primary neon crimson Register Now action + mobile trigger */}
@@ -303,6 +329,22 @@ export function Navbar({ onOpenRegistration, onOpenMyTickets }: NavbarProps) {
                   </span>
                   <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                 </a>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenContact();
+                  }}
+                  className="flex min-h-[44px] w-full cursor-pointer items-center justify-between py-3 text-sm font-semibold text-[#00E5FF] transition-colors hover:text-[#EAE7E0]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Phone className="h-4 w-4" aria-hidden="true" />
+                    CONTACT US
+                  </span>
+                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                </button>
               </li>
               <li className="pt-3 pb-2">
                 <button

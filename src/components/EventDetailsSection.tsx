@@ -42,7 +42,7 @@ const EVENT_DETAILS: DetailRow[] = [
   },
   {
     label: 'Tagline',
-    value: 'No Rules. Just Raw Talent.',
+    value: 'Too Real to Be Filtered.',
     secondary: 'Certificates and goodies for every registered participant',
   },
 ];

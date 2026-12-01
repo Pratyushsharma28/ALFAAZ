@@ -1,6 +1,6 @@
 # 🔥 ALFAAZ — UNFILTERED
 
-### No Rules. Just Raw Talent.
+### Too Real to Be Filtered.
 
 An official inter-college cultural event website by the **Social and Cultural Team, Quad AI, Bengaluru**.
 
@@ -10,7 +10,7 @@ An official inter-college cultural event website by the **Social and Cultural Te
 
 ## 🎭 About the Event
 
-**ALFAAZ — UNFILTERED** is an inter-college cultural event celebrating creativity, individuality and raw talent.
+**ALFAAZ — UNFILTERED** is an inter-college cultural event celebrating creativity, individuality and unfiltered expression.
 
 A platform where students can express themselves, showcase their abilities and celebrate their passion without limits.
 
@@ -18,7 +18,7 @@ A platform where students can express themselves, showcase their abilities and c
 - **Venue:** Quad AI, Bengaluru
 - **Organised by:** Social and Cultural Team, Quad AI
 - **Theme:** UNFILTERED
-- **Tagline:** No Rules. Just Raw Talent.
+- **Tagline:** Too Real to Be Filtered.
 
 ## 🎤 Event Categories
 
@@ -238,7 +238,7 @@ Deployment workflow:
 
 ### ALFAAZ — UNFILTERED
 
-**NO RULES. JUST RAW TALENT.**
+**TOO REAL TO BE FILTERED.**
 
 *Express yourself. Own your talent. Be unfiltered.*
 Cashfree integration development branch.

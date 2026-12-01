@@ -15,6 +15,7 @@ import { EDITORIAL_EASE } from './components/MotionPrimitives';
 import { RegistrationModal } from './components/RegistrationModal';
 import { AudienceRegistrationModal } from './components/AudienceRegistrationModal';
 import { RegistrationChooserModal } from './components/RegistrationChooserModal';
+import { ContactHelplineModal } from './components/ContactHelplineModal';
 import { EntryPassTierId, ParticipationCategory } from './types/registration';
 
 const AdminPortal = lazy(() => import('./components/admin/AdminPortal'));
@@ -75,6 +76,7 @@ export default function App() {
   const [chooserOpen, setChooserOpen] = useState<boolean>(false);
   const [registrationOpen, setRegistrationOpen] = useState<boolean>(false);
   const [audienceModalOpen, setAudienceModalOpen] = useState<boolean>(false);
+  const [contactModalOpen, setContactModalOpen] = useState<boolean>(false);
   const [regPreset, setRegPreset] = useState<{
     passTier: EntryPassTierId;
     category?: ParticipationCategory;
@@ -260,6 +262,12 @@ export default function App() {
           onSwitchToParticipant={() => openRegistration({ passTier: 'individual' })}
         />
 
+        {/* ALFAAZ Helpline Contact Modal */}
+        <ContactHelplineModal
+          isOpen={contactModalOpen}
+          onClose={() => setContactModalOpen(false)}
+        />
+
         {/* Main Website Shell — smoothly revealed when IntroPopup closes */}
         <motion.div
           initial={false}
@@ -272,7 +280,9 @@ export default function App() {
               ? { duration: 0.01 }
               : { duration: 0.55, ease: EDITORIAL_EASE }
           }
-          aria-hidden={isIntroOpen || chooserOpen || registrationOpen || audienceModalOpen}
+          aria-hidden={
+            isIntroOpen || chooserOpen || registrationOpen || audienceModalOpen || contactModalOpen
+          }
           className="relative flex min-h-screen flex-col"
         >
           <a
@@ -284,6 +294,7 @@ export default function App() {
           <Navbar
             onOpenRegistration={openRegistrationChooser}
             onOpenMyTickets={() => navigateTo('/my-tickets')}
+            onOpenContact={() => setContactModalOpen(true)}
           />
 
           <main id="main-content" tabIndex={-1} className="flex-1 outline-none">
