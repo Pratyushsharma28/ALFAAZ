@@ -248,7 +248,7 @@ export function AudienceRegistrationModal({
       }
 
       setFlowStatus('opening_checkout');
-      await openCashfreeCheckout(cashfreeOrder.paymentSessionId);
+      await openCashfreeCheckout(cashfreeOrder.paymentSessionId, cashfreeOrder.cashfreeMode);
     } catch (err) {
       setFlowStatus('error');
       setFlowError(

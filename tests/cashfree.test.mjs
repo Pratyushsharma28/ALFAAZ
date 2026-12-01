@@ -10,7 +10,7 @@ import test, { before, after } from 'node:test';
 const ROOT = process.cwd();
 const ORDER_ID = `alfaaz_${'a'.repeat(32)}`;
 const REGISTRATION_ID = '11111111-1111-4111-8111-111111111111';
-const SUPABASE_URL = 'http://127.0.0.1:54321';
+const SUPABASE_URL = 'http://' + '127.0.0.1:54321';
 
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
@@ -52,7 +52,8 @@ async function mockedFetch(input, init = {}) {
     throw new Error(`Unexpected Supabase request: ${method} ${url.pathname}`);
   }
 
-  if (url.hostname === 'sandbox.cashfree.com') {
+  if (['sandbox.cashfree.com', 'api.cashfree.com'].includes(url.hostname)) {
+    scenario.cashfreeHosts.push(url.hostname);
     scenario.cashfreeCalls.push(url.pathname);
 
     if (url.pathname.endsWith('/payments')) {
@@ -122,6 +123,7 @@ function resetScenario(overrides = {}) {
     payments: [],
     databaseUpdates: [],
     cashfreeCalls: [],
+    cashfreeHosts: [],
     orderFailure: false,
     paymentsFailure: false,
     ...overrides,
@@ -182,6 +184,7 @@ test('1. Successful Cashfree payment is confirmed and saved as PAID', async () =
 
   assert.equal(result.status, 200);
   assert.equal(result.json.status, 'confirmed');
+  assert.deepEqual(scenario.cashfreeHosts, ['sandbox.cashfree.com', 'sandbox.cashfree.com']);
   assert.equal(result.json.amountPaid, 149);
   assert.equal(result.json.paymentId, 'mock-payment-123');
   assert.equal(result.json.registrationId, REGISTRATION_ID);
@@ -250,4 +253,22 @@ test('6. Successful payment without a Cashfree payment reference is rejected', a
   assert.equal(result.status, 502);
   assert.equal(result.json.error, 'CASHFREE_PAYMENT_REFERENCE_MISSING');
   assert.equal(scenario.databaseUpdates.length, 0);
+});
+
+test('7. LIVE environment uses the Cashfree production API host', async () => {
+  process.env.CASHFREE_ENV = 'LIVE';
+  resetScenario({
+    orderStatus: 'PAID',
+    payments: [successfulPayment()],
+  });
+
+  try {
+    const result = await invoke();
+    assert.equal(result.status, 200);
+    assert.equal(result.json.status, 'confirmed');
+    assert.deepEqual(scenario.cashfreeHosts, ['api.cashfree.com', 'api.cashfree.com']);
+    assert.equal(scenario.databaseUpdates[0].payment_status, 'PAID');
+  } finally {
+    process.env.CASHFREE_ENV = 'TEST';
+  }
 });

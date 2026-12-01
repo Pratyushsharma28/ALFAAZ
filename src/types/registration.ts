@@ -166,6 +166,7 @@ export interface BackendRazorpayOrderResult {
 export interface BackendCashfreeOrderResult {
   orderId: string;
   paymentSessionId: string;
+  cashfreeMode: 'sandbox' | 'production';
   registrationId: string;
   amountInr: number;
   currency: 'INR';
