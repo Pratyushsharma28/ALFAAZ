@@ -98,7 +98,7 @@ test('Vercel rewrites preserve admin and payment paths while forwarding router s
 });
 
 test('admin router delegates each legacy route and rejects unknown paths', async () => {
-  for (const route of ['cashfree-payments', 'checkins', 'staff']) {
+  for (const route of ['cashfree-payments', 'cashfree-diagnostic', 'checkins', 'staff']) {
     const result = await invoke(adminHandler, `/api/admin?__route=${route}`);
     assert.equal(result.status, 401, `${route} should reach its protected handler`);
     assert.equal(result.json.error, 'UNAUTHENTICATED');

@@ -1,11 +1,13 @@
 import type { NodeHttpRequest, NodeHttpResponse } from './_lib/httpUtils.js';
 import { sendJson } from './_lib/httpUtils.js';
 import cashfreePaymentsHandler from '../server/api-handlers/admin/cashfree-payments.js';
+import cashfreeDiagnosticHandler from '../server/api-handlers/admin/cashfree-diagnostic.js';
 import checkinsHandler from '../server/api-handlers/admin/checkins.js';
 import staffHandler from '../server/api-handlers/admin/staff.js';
 
 const ROUTES: Record<string, (req: NodeHttpRequest, res: NodeHttpResponse) => Promise<void>> = {
   'cashfree-payments': cashfreePaymentsHandler,
+  'cashfree-diagnostic': cashfreeDiagnosticHandler,
   checkins: checkinsHandler,
   staff: staffHandler,
 };
