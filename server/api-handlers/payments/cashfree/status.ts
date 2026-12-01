@@ -106,8 +106,37 @@ export default async function handler(
     );
 
     const paymentsData = await paymentsResponse.json().catch(() => null);
+    const paymentsIsArray = Array.isArray(paymentsData);
+    const paymentDiagnostics = paymentsIsArray
+      ? paymentsData.map((item: unknown) => {
+          const payment =
+            item && typeof item === 'object'
+              ? (item as Record<string, unknown>)
+              : {};
 
-    if (!paymentsResponse.ok || !Array.isArray(paymentsData)) {
+          return {
+            order_id: payment.order_id ?? null,
+            payment_status: payment.payment_status ?? null,
+            payment_amount: payment.payment_amount ?? null,
+            payment_currency: payment.payment_currency ?? null,
+            cf_payment_id_exists:
+              payment.cf_payment_id != null &&
+              String(payment.cf_payment_id).length > 0,
+            keys:
+              item && typeof item === 'object' ? Object.keys(item) : [],
+          };
+        })
+      : [];
+
+    console.info('[Cashfree] Payment verification diagnostics:', {
+      orderId,
+      cashfreeOrderStatus: orderStatus,
+      expectedAmount,
+      paymentsIsArray,
+      payments: paymentDiagnostics,
+    });
+
+    if (!paymentsResponse.ok || !paymentsIsArray) {
       console.error('[Cashfree] Get payments failed:', {
         status: paymentsResponse.status,
       });
