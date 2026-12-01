@@ -14,6 +14,7 @@ const PARTICIPANT_ID = '22222222-2222-4222-8222-222222222222';
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
 const originalConsoleInfo = console.info;
+const originalConsoleError = console.error;
 let tempDir;
 let handler;
 let scenario;
@@ -79,9 +80,9 @@ async function mockFetch(input, init = {}) {
     throw new Error(`Unexpected Cashfree request: ${method} ${url.href}`);
   }
   if (url.pathname.endsWith('/payments')) {
-    return jsonResponse(scenario.payments);
+    return jsonResponse(scenario.payments, scenario.paymentsResponseStatus || 200);
   }
-  return jsonResponse(scenario.providerOrder);
+  return jsonResponse(scenario.orderResponseBody ?? scenario.providerOrder, scenario.orderResponseStatus || 200);
 }
 
 async function invoke({ token, orderId = ORDER_ID } = {}) {
@@ -128,6 +129,7 @@ before(async () => {
 after(async () => {
   globalThis.fetch = originalFetch;
   console.info = originalConsoleInfo;
+  console.error = originalConsoleError;
   for (const key of Object.keys(process.env)) {
     if (!(key in originalEnv)) delete process.env[key];
   }
@@ -140,6 +142,9 @@ beforeEach(() => {
     databaseWrites: 0,
     orderReads: 0,
     cashfreeRequests: [],
+    orderResponseStatus: 200,
+    paymentsResponseStatus: 200,
+    orderResponseBody: null,
     providerOrder: {
       order_id: ORDER_ID,
       order_status: 'PAID',
@@ -309,6 +314,54 @@ test('no matching successful payment is rejected by the existing handler', async
     !payment.checks.matchesExistingVerification
   ), true);
   assert.equal(result.json.would_existing_handler_confirm, false);
+  assert.equal(scenario.databaseWrites, 0);
+});
+
+test('Cashfree order lookup failure logs only the safe stage and HTTP status', async () => {
+  scenario.orderResponseStatus = 401;
+  scenario.orderResponseBody = {
+    message: 'PRIVATE PROVIDER DETAIL',
+    customer_email: 'private@example.test',
+    secret: 'never-log-this',
+  };
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+
+  const result = await invoke({ token: 'admin-token' });
+  console.error = originalConsoleError;
+
+  assert.equal(result.status, 502);
+  assert.deepEqual(result.json, {
+    error: 'CASHFREE_DIAGNOSTIC_LOOKUP_FAILED',
+    message: 'Cashfree order lookup failed.',
+  });
+  assert.equal(scenario.cashfreeRequests.length, 1);
+  assert.deepEqual(logs, [[
+    '[Cashfree admin diagnostic] Cashfree lookup returned non-2xx',
+    { order_id: ORDER_ID, resource: 'order', status: 401 },
+  ]]);
+  assert.doesNotMatch(JSON.stringify(logs), /PRIVATE PROVIDER DETAIL|private@example\.test|never-log-this/);
+  assert.equal(scenario.databaseWrites, 0);
+});
+
+test('Cashfree payments lookup failure is distinguished from order lookup failure', async () => {
+  scenario.paymentsResponseStatus = 404;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+
+  const result = await invoke({ token: 'admin-token' });
+  console.error = originalConsoleError;
+
+  assert.equal(result.status, 502);
+  assert.deepEqual(result.json, {
+    error: 'CASHFREE_DIAGNOSTIC_LOOKUP_FAILED',
+    message: 'Cashfree payments lookup failed.',
+  });
+  assert.equal(scenario.cashfreeRequests.length, 2);
+  assert.deepEqual(logs, [[
+    '[Cashfree admin diagnostic] Cashfree lookup returned non-2xx',
+    { order_id: ORDER_ID, resource: 'payments', status: 404 },
+  ]]);
   assert.equal(scenario.databaseWrites, 0);
 });
 
